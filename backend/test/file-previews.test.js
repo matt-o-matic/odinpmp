@@ -106,6 +106,26 @@ async function fixture(t, { filePreviews = null, previewMaxBytes } = {}) {
   return { fetchUrl, liveEventBus, newVersion, preview, projectRepository, published, send, storage, upload };
 }
 
+test('Office receives a short-lived URL for one clean version with its extension, HEAD and byte ranges', async (t) => {
+  const { fetchUrl, newVersion, projectRepository, send, upload } = await fixture(t);
+  const file = await upload('Northwind brief.docx', DOCX, 'office version one');
+  const path = `${P}/files/${file.id}/download-url?disposition=office`;
+  await newVersion(file, 'second version');
+  assert.notEqual((await send('outsider', 'GET', path)).status, 200);
+  const result = await send('viewer', 'GET', path + '&version=1');
+  assert.equal(result.status, 200);
+  const { url } = result.body;
+  assert.match(url, /\/Document\.docx$/);
+  assert.equal((await fetchUrl(url, { method: 'HEAD' })).headers.get('content-length'), '18');
+  const part = await fetchUrl(url, { headers: { Range: 'bytes=0-5' } });
+  assert.equal(part.status, 206);
+  assert.equal(await part.text(), 'office');
+  assert.equal(await (await fetchUrl(url)).text(), 'office version one');
+  assert.equal((await fetchUrl(url.replace('.docx', '.xlsx'))).status, 404);
+  projectRepository.state.files.find((entry) => entry.id === file.id).scanStatus = 'pending';
+  assert.equal((await send('member', 'GET', path)).status, 409);
+});
+
 // A stand-in for soffice: it does what the file it is given says. Each run is logged with its
 // arguments, environment and pid.
 const FAKE_SOFFICE = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';

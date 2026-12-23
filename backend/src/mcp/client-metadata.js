@@ -20,6 +20,46 @@ const TRUSTED_METADATA_DOCUMENTS = Object.freeze([
   { origin: 'https://claude.ai', path: /^\/oauth\/(?:mcp-oauth|claude-code)-client-metadata$/ },
 ]);
 
+// Built-in public clients: Odin holds their metadata, so it fetches nothing for them.
+export const NJOVU_CLIENT_ID = 'njovu';
+export const NJOVU_REDIRECT_PATH = '/api/odin/oauth/callback';
+
+// Njovu returns to any loopback port on this path, and to the exact HTTPS callbacks in
+// MCP_NJOVU_REDIRECT_URIS (validated by parseNjovuRedirectUris).
+export function createBuiltInClients({ njovuRedirectUris = [] } = {}) {
+  const njovu = {
+    client_id: NJOVU_CLIENT_ID, client_name: 'Njovu',
+    redirect_uris: [...['127.0.0.1', 'localhost', '[::1]'].map(host => `http://${host}${NJOVU_REDIRECT_PATH}`), ...parseNjovuRedirectUris(njovuRedirectUris)],
+    token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+  };
+  return new Map([[NJOVU_CLIENT_ID, Object.freeze(njovu)]]);
+}
+
+// Accepts a comma-separated string or a list. Each entry must be an https: URL with exactly
+// the Njovu callback path, and no credentials, query or fragment. Errors name the entry by its
+// position and never repeat its value, because a rejected value can hold a credential and
+// startup errors reach the logs.
+export function parseNjovuRedirectUris(value = []) {
+  const entries = (Array.isArray(value) ? value : String(value).split(',')).map(entry => String(entry).trim()).filter(Boolean);
+  if (entries.length > 10) throw new Error('MCP_NJOVU_REDIRECT_URIS accepts at most 10 URLs.');
+  return [...new Set(entries.map((entry, index) => {
+    const name = `MCP_NJOVU_REDIRECT_URIS entry ${index + 1}`;
+    let url;
+    try { url = new URL(entry); } catch { throw new Error(`${name} is not a URL.`); }
+    if (url.protocol !== 'https:') throw new Error(`${name} must use https:.`);
+    if (url.username || url.password) throw new Error(`${name} must not contain credentials.`);
+    if (url.search || url.hash || /[?#]/.test(entry)) throw new Error(`${name} must not have a query or fragment.`);
+    if (url.pathname !== NJOVU_REDIRECT_PATH) throw new Error(`${name} must have the path ${NJOVU_REDIRECT_PATH}.`);
+    return url.href;
+  }))];
+}
+
+// True when the callback is one the built-in Njovu client may use under the current
+// configuration: a loopback callback, or one of the configured HTTPS callbacks.
+export function isAllowedBuiltInRedirect(client, redirectUri) {
+  return Boolean(client?.redirect_uris.some(uri => matchesMetadataRedirect(uri, redirectUri)));
+}
+
 export function isTrustedClientMetadataUrl(value) {
   if (typeof value !== 'string' || value.length > 2048) return false;
   try {
@@ -31,9 +71,12 @@ export function isTrustedClientMetadataUrl(value) {
 
 export function matchesMetadataRedirect(registered, requested) {
   if (registered === requested) return true;
-  const expected = new URL(registered), actual = new URL(requested);
+  let expected, actual;
+  try { expected = new URL(registered); actual = new URL(requested); } catch { return false; }
   if (expected.protocol !== 'http:' || actual.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(expected.hostname)) return false;
   // Native OAuth clients choose a free loopback port when they start their callback listener.
+  // The URL parser refuses ports above 65535; port 0 is not a port a listener can be reached on.
+  if (actual.port === '0') return false;
   expected.port = ''; actual.port = '';
   return expected.href === actual.href;
 }

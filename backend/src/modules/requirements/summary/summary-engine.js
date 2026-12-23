@@ -316,9 +316,10 @@ export function createRequirementsSummaryEngine({
       tenantId: job.tenantId,
     });
     checkedThrough.set(key, startedAt.valueOf());
-    await publishUpdated(job, row, input.audience);
     if (result.status === 'ok') emit('onSummaryStored', { job, previous, summary: row });
-    return { retryable: result.status === 'failed', status: result.status, summary: row };
+    // The scheduler's onSettled publishes the stored run, once the scope's pending state
+    // is up to date.
+    return { audience: input.audience, retryable: result.status === 'failed', status: result.status, summary: row };
   }
 
   const scheduler = createSummaryScheduler({
@@ -333,6 +334,9 @@ export function createRequirementsSummaryEngine({
         level: 'warn',
         message: 'Odin summary refresh crashed.',
       });
+    },
+    async onSettled(job, result) {
+      if (result?.summary) await publishUpdated(job, result.summary, result.audience);
     },
     retryDelaysMs,
     run: runJob,

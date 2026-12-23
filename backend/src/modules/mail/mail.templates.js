@@ -1,5 +1,6 @@
 import { accessRequestTemplates } from './access-request.templates.js';
 import { accountEmailTemplates } from './account-email.templates.js';
+import { passwordResetTemplates } from './password-reset.templates.js';
 import { workspaceAccessTemplates } from './workspace-access.templates.js';
 
 export const MENTION_TEMPLATE_ID = '0f8e1ca0-c732-11ef-b0f9-080027889936';
@@ -46,6 +47,7 @@ export const builtInTemplates = {
   ...accessRequestTemplates,
   ...workspaceAccessTemplates,
   ...accountEmailTemplates,
+  ...passwordResetTemplates,
   // The reply variants add one line; Odin uses them only when the email has a reply address.
   ['bug-reporter-update-reply-v1']: {
     name: 'Bug report update with status, priority and reply address',

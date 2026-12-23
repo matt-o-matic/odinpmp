@@ -21,6 +21,7 @@ import { memberPrincipal } from '../notifications/notifications.service.js';
 import { mentionedActors, resolveMentions } from '../requirements/mentions/mention-tokens.js';
 import { assertRecordsNotHeld } from '../compliance/legal-hold.js';
 import { channelArchivedError, folderPaths } from './channel-library.js';
+import { linkHolderMentionables, tagLinkHoldersIn } from './channel-link-holders.js';
 import { appBaseUrl } from './channel-links.js';
 import { GENERAL_CHANNEL_NAME, editingMarker } from './channels.repository.js';
 import { SCREENED_POST_NOTE } from './odin-screen.js';
@@ -286,7 +287,9 @@ export async function listChannelMentionablesForUser(deps, user, projectId, chan
 
 export async function listChannelMentionables(deps, ctx, channelId) {
   const channel = await requireChannel(deps, ctx, channelId);
-  const people = presentMentionables(await channelPeople(deps, ctx, channelId), ctx);
+  // People with a task access link who are not in the channel yet come after the channel's own:
+  // tagging one adds them as a guest (channel-link-holders.js).
+  const people = [...presentMentionables(await channelPeople(deps, ctx, channelId), ctx), ...await linkHolderMentionables(deps, ctx, channel)];
   // Odin first where the channel lets it answer; its token is its own (odin-tag.js).
   return { ok: true, people: odinEnabled(deps, channel) ? [{ ...ODIN_MENTIONABLE }, ...people] : people };
 }
@@ -443,7 +446,8 @@ async function threadPage(deps, ctx, { agentView = false, before, limit, open, t
   const read = await deps.projectRepository.listPosts({ before, limit, targetId, targetType, tenantId: ctx.tenantId });
   const page = agentView ? await forAgents(deps, ctx, read) : read;
   const all = [...page.posts, ...page.replies];
-  const attachments = channelId ? await attachmentsFor(deps, ctx, { channelId, posts: all }) : new Map();
+  // A channel's posts and a file's comments carry files (requireAttachable).
+  const attachments = channelId || targetType === 'file' ? await attachmentsFor(deps, ctx, { channelId, posts: all }) : new Map();
   const extras = await withPolls(deps, ctx, all, targetType === 'channel' ? await odinExtras(deps, ctx, all) : new Map(), { open });
   const reactions = await reactionsFor(deps.projectRepository, { posts: all, principal: ctx.principal, tenantId: ctx.tenantId });
   const repliesOf = new Map();
@@ -487,6 +491,21 @@ function requireBody(body, { attachments = 0 } = {}) {
   return text;
 }
 
+// The files a post or a file comment may carry. New files are uploaded into the channel's library
+// first. A member may also link any file in the project; guests never see one from outside their
+// channels (attachmentsFor). A guest links only files in the channel they write in.
+async function requireAttachable(deps, ctx, { channelId, fileIds }) {
+  if (!fileIds.length) return;
+  const guestScope = ctx.channelIds ? { targetId: channelId, targetType: 'channel' } : { targetId: ctx.projectId, targetType: 'project' };
+  const available = new Set((channelId || !ctx.channelIds
+    ? await deps.projectRepository.listFiles({ projectId: ctx.projectId, ...guestScope, tenantId: ctx.tenantId, user: ctx.fileActor })
+    : []).map((file) => file.id));
+  const missing = fileIds.filter((fileId) => !available.has(fileId));
+  if (!missing.length) return;
+  if (ctx.channelIds) throw new HttpError(400, 'Attach files from this channel’s library.', { details: { code: 'attachment_not_in_channel', fileIds: missing } });
+  throw new HttpError(400, 'Some of those files are no longer in this project. Choose them again.', { details: { code: 'attachment_not_found', fileIds: missing } });
+}
+
 export async function createPostForUser(deps, user, projectId, channelId, input) {
   return createPost(deps, await channelAccess(deps, user, projectId), channelId, input);
 }
@@ -500,15 +519,13 @@ export async function createPost(deps, ctx, channelId, input) {
   const replyToId = await requireReplyTo(deps.projectRepository, { parentId: input.parentId ?? null, replyToId: input.replyToId ?? null, targetId: channelId, targetType: 'channel', tenantId: ctx.tenantId });
   const fileIds = [...new Set(input.fileIds ?? [])];
   if (fileIds.length > MAX_POST_ATTACHMENTS) throw new HttpError(400, `A message can carry up to ${MAX_POST_ATTACHMENTS} files.`, { details: { code: 'too_many_attachments' } });
-  if (fileIds.length) {
-    // Attachments are uploaded into this channel's library first.
-    const inChannel = new Set((await deps.projectRepository.listFiles({ projectId, targetId: channelId, targetType: 'channel', tenantId: ctx.tenantId, user: ctx.fileActor })).map((file) => file.id));
-    const outside = fileIds.filter((fileId) => !inChannel.has(fileId));
-    if (outside.length) throw new HttpError(400, 'Attach files from this channel’s library.', { details: { code: 'attachment_not_in_channel', fileIds: outside } });
-  }
-  const people = await channelPeople(deps, ctx, channelId);
+  await requireAttachable(deps, ctx, { channelId, fileIds });
   const poll = preparePoll(input);
-  const tagged = prepareMentions(normalizeOdinTags(requireBody(pollBody(input.body, poll), { attachments: fileIds.length }), { enabled: odinEnabled(deps, channel) }), people);
+  const body = normalizeOdinTags(requireBody(pollBody(input.body, poll), { attachments: fileIds.length }), { enabled: odinEnabled(deps, channel) });
+  // Link holders it tags join the channel first, so the post tags them as its guests.
+  const withGuests = await tagLinkHoldersIn(deps, ctx, channel, body);
+  const people = await channelPeople(deps, ctx, channelId);
+  const tagged = prepareMentions(withGuests, people);
   const post = await deps.projectRepository.createPost({
     fileIds,
     post: { authorId: ctx.principal.id, authorType: ctx.principal.type, body: tagged.body, parentId: input.parentId ?? null, projectId, replyToId, targetId: channelId, targetType: 'channel', tenantId: ctx.tenantId },
@@ -566,8 +583,10 @@ export async function updatePost(deps, ctx, postId, input) {
   if (place.post.deletedAt) throw new HttpError(409, 'That message was deleted.', { details: { code: 'post_deleted' } });
   if (!isPrincipal(ctx, place.post.authorType, place.post.authorId) || !ctx.canCollaborate) throw forbidden('Only the author can edit a message.', 'not_author');
   const attachments = place.channelId && place.post.targetType === 'channel' ? (await deps.projectRepository.listPostFileIds({ postIds: [postId] })).length : 0;
+  const written = place.post.targetType === 'channel' ? normalizeOdinTags(requireBody(input.body, { attachments }), { enabled: odinEnabled(deps, place.channel) }) : requireBody(input.body, { attachments });
+  // An edit in the conversation can tag a link holder in too; elsewhere their tag is plain text.
+  const body = await tagLinkHoldersIn(deps, ctx, place.post.targetType === 'channel' ? place.channel : null, written);
   const people = await channelPeople(deps, ctx, place.channelId);
-  const body = place.post.targetType === 'channel' ? normalizeOdinTags(requireBody(input.body, { attachments }), { enabled: odinEnabled(deps, place.channel) }) : requireBody(input.body, { attachments });
   const tagged = prepareMentions(body, people, place.post.body);
   const saved = await deps.projectRepository.updatePost({ body: tagged.body, postId, tenantId: ctx.tenantId, user: { id: ctx.principal.id } });
   if (!saved) throw new HttpError(409, 'That message was deleted.', { details: { code: 'post_deleted' } });
@@ -692,13 +711,18 @@ export async function createFileComment(deps, ctx, fileId, input) {
   requireOpen(channel);
   const parent = await requireReplyParent(deps, ctx, { parentId: input.parentId, targetId: fileId, targetType: 'file' });
   const replyToId = await requireReplyTo(deps.projectRepository, { parentId: input.parentId ?? null, replyToId: input.replyToId ?? null, targetId: fileId, targetType: 'file', tenantId: ctx.tenantId });
+  const fileIds = [...new Set(input.fileIds ?? [])].filter((id) => id !== fileId);
+  if (fileIds.length > MAX_POST_ATTACHMENTS) throw new HttpError(400, `A comment can carry up to ${MAX_POST_ATTACHMENTS} files.`, { details: { code: 'too_many_attachments' } });
+  await requireAttachable(deps, ctx, { channelId: channel?.id ?? null, fileIds });
   const people = await channelPeople(deps, ctx, channel?.id ?? null);
-  const tagged = prepareMentions(requireBody(input.body), people);
+  const tagged = prepareMentions(requireBody(input.body, { attachments: fileIds.length }), people);
   const post = await deps.projectRepository.createPost({
+    fileIds,
     post: { authorId: ctx.principal.id, authorType: ctx.principal.type, body: tagged.body, fileVersion: file.version ?? 1, parentId: input.parentId ?? null, projectId, replyToId, targetId: fileId, targetType: 'file', tenantId: ctx.tenantId },
   });
   const mentioned = await notifyPost(deps, ctx, { channel, file, parent, people, post, tagged: tagged.added });
-  return { channelId: channel?.id ?? null, comment: presentPost(post, ctx), mentioned, ok: true };
+  const attachments = fileIds.length ? await attachmentsFor(deps, ctx, { posts: [post] }) : new Map();
+  return { channelId: channel?.id ?? null, comment: presentPost(post, ctx, { attachments }), mentioned, ok: true };
 }
 
 // --- folders ----------------------------------------------------------------------------------

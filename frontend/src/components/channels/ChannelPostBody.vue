@@ -10,6 +10,7 @@ import RequirementsCommentBody from '../requirements/RequirementsCommentBody.vue
 // fence left open is not a drawing in progress: the body then renders as plain Markdown.
 const props = defineProps({
   body: { default: '', type: String },
+  generated: { default: false, type: Boolean },
 });
 
 const segments = computed(() => {
@@ -22,7 +23,7 @@ const segments = computed(() => {
   <div class="channel-post-body">
     <template v-for="(segment, index) in segments" :key="index">
       <AssistantVisual v-if="segment.kind === 'visual'" :visual="segment" />
-      <RequirementsCommentBody v-else :body="segment.text" />
+      <RequirementsCommentBody v-else :body="segment.text" :generated="generated" />
     </template>
   </div>
 </template>

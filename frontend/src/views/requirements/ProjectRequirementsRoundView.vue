@@ -32,7 +32,7 @@ import {
   roundStatusChip,
   submittedText,
 } from '../../lib/requirements/requirements-rounds.js';
-import { describeSummaryRefreshOutcome, describeSummaryRefreshError } from '../../lib/requirements/requirements-summary-status.js';
+import { describeSummaryRefreshOutcome, describeSummaryRefreshError, summaryRefreshArrived } from '../../lib/requirements/requirements-summary-status.js';
 import { formatShortDate } from '../../lib/requirements/requirements-time.js';
 import { chipToneClass } from '../../lib/requirements/requirements-topics.js';
 import { REVIEW_TRACK, plural, reviewLocation as reviewTabLocation } from '../../lib/requirements/requirements-tracks.js';
@@ -63,6 +63,9 @@ const links = ref([]);
 const selectedCell = ref(null);
 const refreshing = ref({});
 const refreshResults = ref({});
+// Per summary ('round' or a screen id): its status from before a refresh that went on in
+// the background, until the run arrives through the live events.
+const backgroundRefreshFrom = ref({});
 const resending = ref('');
 const closeOpen = ref(false);
 const editOpen = ref(false);
@@ -219,6 +222,7 @@ watch(
   async () => {
     detail.value = null;
     results.value = null;
+    backgroundRefreshFrom.value = {};
     notFound.value = false;
     loadError.value = '';
     commentCount.value = null;
@@ -252,13 +256,33 @@ function selectCell(cell) {
   if (cell.screenId !== selectedScreenId.value) selectScreen(cell.screenId);
 }
 
+function summaryStatusFor(key) {
+  const summaries = results.value?.summaries;
+  return (key === 'round' ? summaries?.round : summaries?.screens?.[key])?.status ?? null;
+}
+
+watch(results, () => {
+  const waiting = Object.entries(backgroundRefreshFrom.value);
+  if (!waiting.length) return;
+  const still = Object.fromEntries(waiting.filter(([key, started]) => !summaryRefreshArrived(started, summaryStatusFor(key))));
+  if (Object.keys(still).length !== waiting.length) backgroundRefreshFrom.value = still;
+});
+
+function summaryRefreshing(key) {
+  return Boolean(refreshing.value[key] || backgroundRefreshFrom.value[key]);
+}
+
+// A run that settles at once is reported; a longer one goes on in the background
+// (`queued`) and arrives through the live events.
 async function refreshSummary(screenId = '') {
   const key = screenId || 'round';
-  if (refreshing.value[key]) return;
+  if (summaryRefreshing(key)) return;
+  const started = summaryStatusFor(key) ?? {};
   refreshing.value = { ...refreshing.value, [key]: true };
   refreshResults.value = { ...refreshResults.value, [key]: null };
   try {
     const result = await apiClient.refreshRequirementsRoundSummary(projectId.value, roundId.value, { screenId }, token());
+    if (result?.outcome === 'queued') backgroundRefreshFrom.value = { ...backgroundRefreshFrom.value, [key]: started };
     refreshResults.value = { ...refreshResults.value, [key]: describeSummaryRefreshOutcome(result) };
     await load({ passive: true });
   } catch (error) {
@@ -462,7 +486,7 @@ async function handleAccepted() {
               heading-id="rq-screen-summary-heading"
               :people="people"
               :refresh-result="refreshResults[selectedScreen.screenId]"
-              :refreshing="Boolean(refreshing[selectedScreen.screenId])"
+              :refreshing="summaryRefreshing(selectedScreen.screenId)"
               :scope="results.summaries?.screens?.[selectedScreen.screenId] ?? null"
               :screen-titles="screenTitles"
               :subject="selectedScreen.title"
@@ -502,7 +526,7 @@ async function handleAccepted() {
                 heading-id="rq-round-summary-heading"
                 :people="people"
                 :refresh-result="refreshResults.round"
-                :refreshing="Boolean(refreshing.round)"
+                :refreshing="summaryRefreshing('round')"
                 :scope="results.summaries?.round ?? null"
                 :screen-titles="screenTitles"
                 show-screen

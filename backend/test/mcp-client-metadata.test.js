@@ -54,4 +54,8 @@ test('native callback matching varies only the loopback port', () => {
   assert.equal(matchesMetadataRedirect('http://127.0.0.1/callback', 'http://127.0.0.1:54321/callback'), true);
   for (const uri of ['http://127.0.0.1:54321/other', 'http://localhost:54321/callback', 'http://evil.example/callback', 'http://127.0.0.1:54321/callback?x=1', 'https://127.0.0.1/callback']) assert.equal(matchesMetadataRedirect('http://127.0.0.1/callback', uri), false);
   assert.equal(matchesMetadataRedirect('https://chatgpt.com/connector/oauth/id', 'https://chatgpt.com:444/connector/oauth/id'), false);
+  // A loopback callback needs a reachable port: 1 to 65535.
+  assert.equal(matchesMetadataRedirect('http://127.0.0.1/callback', 'http://127.0.0.1:1/callback'), true);
+  assert.equal(matchesMetadataRedirect('http://127.0.0.1/callback', 'http://127.0.0.1:65535/callback'), true);
+  for (const uri of ['http://127.0.0.1:0/callback', 'http://127.0.0.1:00/callback', 'http://127.0.0.1:65536/callback', 'http://127.0.0.1:-1/callback', 'not a url']) assert.equal(matchesMetadataRedirect('http://127.0.0.1/callback', uri), false, uri);
 });

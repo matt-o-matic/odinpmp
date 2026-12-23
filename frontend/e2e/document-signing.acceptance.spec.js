@@ -179,7 +179,7 @@ test.describe('document signing', () => {
 
     const panel = page.locator('.project-files');
     const row = panel.locator('.project-files__row').filter({ hasText: 'SOW.pdf' });
-    await row.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await expect(row.getByText('Internal: only the project team can see it.')).toBeVisible();
 
     await row.getByRole('button', { name: 'Share with stakeholders' }).click();

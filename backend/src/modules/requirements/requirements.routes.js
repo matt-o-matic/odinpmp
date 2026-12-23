@@ -346,6 +346,7 @@ export function createPublicRequirementsRouter(deps) {
     const result = active.check({
       ipAddress: getRequestIp(request),
       linkKey: hashAccessToken(request.params.token),
+      path: request.path,
       write: !['GET', 'HEAD', 'OPTIONS'].includes(request.method),
     });
     response.setHeader('Cache-Control', 'no-store');
@@ -364,6 +365,17 @@ export function createPublicRequirementsRouter(deps) {
   const token = (request) => request.params.token;
 
   router.get('/:token', handle((request) => getPortalForToken(svc, { token: token(request) })));
+  router.post('/:token/link-titles', handle(async (request) => {
+    const { link, projectId, tenantId } = await resolvePortalAccess(svc, { token: token(request) });
+    return deps.resolveLinkTitles(request.body, {
+      reader: `portal:${link.id}`,
+      readFile: async (fileId) => {
+        const file = await deps.projectRepository.getFileRecord({ fileId, tenantId });
+        return file?.projectId === projectId && file.audience === 'external' && file.targetType !== 'ticket' ? file : null;
+      },
+      tenantId,
+    });
+  }));
 
   // "Request a new link" for an expired link. Rate-limited above, per link and per IP.
   router.post('/:token/link-request', async (request, response, next) => {

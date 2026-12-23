@@ -1,7 +1,8 @@
 // The files waiting in a message box until Send: the channel's box and a thread's reply box.
 // A file is picked, pasted or dropped; an image shows as a thumbnail from the file itself, before
 // it is uploaded. An entry keeps its fileId once uploaded, so a send that fails and is tried again
-// does not upload it twice.
+// does not upload it twice. A file already in the project is linked (addLinked): its entry has a
+// fileId from the start and no file to upload.
 import { ref } from 'vue';
 
 import { fileSizeLabel } from '../projects/project-files.js';
@@ -29,6 +30,19 @@ export function useAttachmentTray({ maxBytes, onError }) {
       }
       const thumbnail = showsLocalThumbnail(file) && typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : '';
       entries.value = [...entries.value, { file, fileId: null, key: `${file.name}-${file.size}-${file.lastModified}-${entries.value.length}`, thumbnail }];
+    }
+  }
+
+  // Files already in the project (FilePickerDialog): { id, fileName, fileSize, place, outside }.
+  // A file already in the box stays once.
+  function addLinked(files) {
+    for (const linked of files) {
+      if (entries.value.some((entry) => entry.fileId === linked.id)) continue;
+      if (entries.value.length >= MAX_MESSAGE_FILES) {
+        onError(`A message can carry up to ${MAX_MESSAGE_FILES} files.`);
+        break;
+      }
+      entries.value = [...entries.value, { file: null, fileId: linked.id, key: `linked-${linked.id}`, linked, thumbnail: '' }];
     }
   }
 
@@ -66,5 +80,5 @@ export function useAttachmentTray({ maxBytes, onError }) {
     return true;
   }
 
-  return { add, clear, entries, remove, takeDrop, takePaste };
+  return { add, addLinked, clear, entries, remove, takeDrop, takePaste };
 }

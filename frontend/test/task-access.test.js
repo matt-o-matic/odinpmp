@@ -395,3 +395,33 @@ test('the access routes hide the app chrome like the client portal', async () =>
   assert.match(source, /path: '\/access\/:token',\s*name: 'task-access-hub',\s*component: AccessHubView,\s*meta: \{ portal: true \}/);
   assert.match(source, /path: '\/access\/:token\/projects\/:projectId',\s*name: 'task-access-project',\s*component: AccessTasksView,\s*meta: \{ portal: true \}/);
 });
+
+// Links this browser remembers for the sign-in page (src/lib/task-access/remembered-links.js).
+test('remembered links: newest first, once each, at most ten, and nothing breaks without storage', async () => {
+  const { forgetLinkTokens, isDeadLinkProblem, rememberLinkToken, rememberedLinkTokens } = await import('../src/lib/task-access/remembered-links.js');
+  const values = new Map();
+  const storage = { getItem: (key) => values.get(key) ?? null, removeItem: (key) => values.delete(key), setItem: (key, value) => values.set(key, value) };
+  const token = (n) => `token-${String(n).padStart(12, '0')}`;
+
+  rememberLinkToken(token(1), storage);
+  rememberLinkToken(token(2), storage);
+  rememberLinkToken(token(1), storage);
+  assert.deepEqual(rememberedLinkTokens(storage), [token(1), token(2)]);
+  rememberLinkToken('not a token', storage);
+  for (let n = 3; n <= 12; n += 1) rememberLinkToken(token(n), storage);
+  assert.equal(rememberedLinkTokens(storage).length, 10);
+  assert.equal(rememberedLinkTokens(storage)[0], token(12));
+
+  forgetLinkTokens(rememberedLinkTokens(storage), storage);
+  assert.deepEqual(rememberedLinkTokens(storage), []);
+  assert.equal(values.size, 0);
+
+  values.set('odin.accessLinks.v1', '{broken');
+  assert.deepEqual(rememberedLinkTokens(storage), []);
+  const refusing = { getItem: () => { throw new Error('blocked'); }, removeItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+  rememberLinkToken(token(1), refusing);
+  assert.deepEqual(rememberedLinkTokens(refusing), []);
+  assert.deepEqual(rememberedLinkTokens(null), []);
+
+  assert.deepEqual(['expired', 'revoked', 'not-found', 'failed', 'rate-limited'].map((kind) => isDeadLinkProblem({ kind })), [true, true, true, false, false]);
+});

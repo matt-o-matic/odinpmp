@@ -40,6 +40,7 @@ import {
   presentStance,
   presentVerdict,
 } from './round-views.js';
+import { startSummaryRefresh } from '../summary/summary-refresh.js';
 
 // Rounds for the team: publish a draft package as the track's
 // next round, invite reviewers, change the due date and reviewers, resend invitations,
@@ -728,7 +729,7 @@ export async function getRoundResultsForUser(deps, { projectId, roundId, user })
   };
 }
 
-/** Runs a round's summary (or one screen's) now. Members and up. */
+/** Starts a round's summary (or one screen's) in the background, as for topics. Members and up. */
 export async function refreshRoundSummaryForUser(deps, { input, projectId, roundId, user }) {
   const tenantId = await requireRoundCapability(deps, { capability: PROJECT_CAPABILITIES.COLLABORATE, projectId, user });
   const round = await loadRound(deps, { projectId, roundId, tenantId });
@@ -741,13 +742,13 @@ export async function refreshRoundSummaryForUser(deps, { input, projectId, round
   const job = input.screenId
     ? { projectId, scopeId: screenScopeId(round.id, input.screenId), scopeType: SCREEN_SCOPE, tenantId }
     : { projectId, scopeId: round.id, scopeType: ROUND_SCOPE, tenantId };
-  const result = await engine.refreshNow(job);
+  const result = await startSummaryRefresh(engine, job);
   if (result?.status === 'unavailable') {
     throw new HttpError(503, 'ai_not_configured', { details: { code: 'ai_not_configured', message: 'Odin summaries are not configured on this server.' } });
   }
   return {
     ok: true,
-    outcome: result?.summary ? result.summary.status : (result?.reason ?? 'no-input'),
+    outcome: result?.summary ? result.summary.status : (result?.status === 'queued' ? 'queued' : (result?.reason ?? 'no-input')),
     scopeId: job.scopeId,
     scopeType: job.scopeType,
     summaryId: result?.summary?.id ?? null,

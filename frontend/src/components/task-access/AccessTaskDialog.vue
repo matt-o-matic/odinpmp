@@ -2,6 +2,8 @@
 import { computed, reactive, ref, useId, watch } from 'vue';
 
 import AccessStatusChip from './AccessStatusChip.vue';
+import MessageContent from '../rich-content/MessageContent.vue';
+import RequirementsCommentEditor from '../requirements/RequirementsCommentEditor.vue';
 import RequirementsConfirmDialog from '../requirements/RequirementsConfirmDialog.vue';
 import RequirementsDialog from '../requirements/RequirementsDialog.vue';
 import { apiClient } from '../../lib/auth/index.js';
@@ -27,9 +29,13 @@ import {
 // One epic, story or task from the access link (`task`, as the routes call all three).
 // Everything shows read-only; on an item assigned to the person the dialog also has one form
 // at a time: status and remaining hours (Details), a comment (Comments), or a time entry (Your
-// time). Other people's work shows its comments only.
+// time). Other people's work shows its comments only, and takes comments too with "Everyone's
+// work" (`commentAnywhere`). Comments tag people with @.
 const props = defineProps({
   columns: { default: () => [], type: Array },
+  commentAnywhere: { default: false, type: Boolean },
+  // The tab to open on, such as 'comments' from the link in a tag's email.
+  initialTab: { default: 'details', type: String },
   open: { default: false, type: Boolean },
   projectId: { required: true, type: String },
   // Changes on each timed page refresh; the open item reloads its comments and time.
@@ -67,6 +73,7 @@ const itemType = ref('');
 const kind = computed(() => itemTypeText(itemType.value));
 const parent = computed(() => itemParent(props.task));
 const mine = computed(() => Boolean(props.task?.mine));
+const canComment = computed(() => mine.value || props.commentAnywhere);
 const statuses = computed(() => statusChoices(props.columns, props.task?.status));
 const update = computed(() => buildTaskUpdate(form));
 const formDirty = computed(() => Boolean(update.value.payload) || Object.keys(update.value.errors).length > 0);
@@ -78,8 +85,10 @@ const tabs = computed(() => [
   ...(mine.value ? [{ id: 'time', label: 'Your time' }] : []),
 ]);
 const submitLabel = computed(() => {
-  if (!mine.value || !props.task) return '';
-  return { comments: 'Post comment', details: 'Save changes', time: 'Log time' }[tab.value] ?? '';
+  if (!props.task) return '';
+  if (tab.value === 'comments') return canComment.value ? 'Post comment' : '';
+  if (!mine.value) return '';
+  return { details: 'Save changes', time: 'Log time' }[tab.value] ?? '';
 });
 const submitDisabled = computed(() => {
   if (tab.value === 'details') return !formDirty.value;
@@ -94,7 +103,7 @@ function resetForm() {
 }
 
 function reset() {
-  tab.value = 'details';
+  tab.value = props.initialTab === 'comments' ? 'comments' : 'details';
   notice.value = null;
   resetForm();
   Object.assign(comments, { error: '', items: [], loaded: false });
@@ -196,6 +205,11 @@ async function saveDetails() {
   }
 }
 
+async function loadMentionables() {
+  const result = await apiClient.passive.listAccessTaskMentionables(props.token, props.projectId, props.task.id);
+  return result.people ?? [];
+}
+
 async function postComment() {
   const text = commentText.value.trim();
   commentError.value = '';
@@ -241,9 +255,13 @@ async function logTime() {
 }
 
 function submit() {
-  if (busy.value || !mine.value || !props.task) return;
+  if (busy.value || !props.task) return;
+  if (tab.value === 'comments') {
+    if (canComment.value) postComment();
+    return;
+  }
+  if (!mine.value) return;
   if (tab.value === 'details') saveDetails();
-  else if (tab.value === 'comments') postComment();
   else if (tab.value === 'time') logTime();
 }
 
@@ -367,20 +385,18 @@ function fieldErrorId(name) {
                 <strong>{{ comment.mine ? 'You' : comment.authorName || 'Someone' }}</strong>
                 <span>{{ formatDateTime(comment.createdAt) }}</span>
               </div>
-              <div class="access-rich" v-html="commentHtml(comment.html)"></div>
+              <MessageContent class="access-rich" :html="commentHtml(comment.html)" />
             </li>
           </ul>
-          <div v-if="mine" class="rq-field">
-            <label :for="fieldId('comment')">Add a comment</label>
-            <textarea
-              :id="fieldId('comment')"
+          <div v-if="canComment" class="rq-field" data-testid="access-comment-field">
+            <span :id="fieldId('comment')" class="rq-field__label">Add a comment</span>
+            <RequirementsCommentEditor
+              :key="task.id"
               v-model="commentText"
-              class="form-control"
-              rows="3"
-              maxlength="5000"
-              :aria-invalid="commentError ? 'true' : 'false'"
-              :aria-describedby="commentError ? fieldErrorId('comment') : undefined"
-            ></textarea>
+              :labelled-by="fieldId('comment')"
+              :mentionables="loadMentionables"
+              @submit="submit"
+            />
             <p v-if="commentError" :id="fieldErrorId('comment')" class="access-field-error">{{ commentError }}</p>
           </div>
         </div>

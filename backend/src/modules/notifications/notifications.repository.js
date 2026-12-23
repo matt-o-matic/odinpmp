@@ -90,7 +90,10 @@ export function createInMemoryNotificationsRepository() {
         ? unreadOf(notification).find((row) => row.collapseKey === notification.collapseKey)
         : null;
       if (open) {
-        Object.assign(open, { actorId: String(notification.actorId), actorType: notification.actorType, collapseCount: open.collapseCount + 1, postId: notification.postId ?? open.postId, summary: notification.summary ?? open.summary, threadId: notification.threadId ?? null, updatedAt: iso(now) });
+        // Keep the bell's full unread count. Only the email subtracts earlier batches.
+        const digestBaseCount = ['sent', 'released'].includes(open.digestState) ? open.collapseCount : open.summary.digestBaseCount;
+        const summary = { ...(notification.summary ?? open.summary), digestBaseCount };
+        Object.assign(open, { actorId: String(notification.actorId), actorType: notification.actorType, collapseCount: open.collapseCount + 1, postId: notification.postId ?? open.postId, summary, threadId: notification.threadId ?? null, updatedAt: iso(now) });
         if (REOPENED_DIGEST_STATES.has(open.digestState) && notification.digestAfter) Object.assign(open, { digestAfter: iso(notification.digestAfter), digestError: '', digestState: 'pending' });
         return { created: false, notification: clone(open) };
       }
@@ -235,11 +238,14 @@ export function createMysqlNotificationsRepository({ pool }) {
            file_id, item_id, actor_type, actor_id, summary_json, collapse_key, collapse_count, read_at, digest_state, digest_after, digest_error, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, '', ?, ?)
          ON DUPLICATE KEY UPDATE
+           summary_json = JSON_MERGE_PATCH(VALUES(summary_json), JSON_OBJECT('digestBaseCount',
+             IF(digest_state IN ('sent', 'released'), collapse_count,
+               CAST(JSON_UNQUOTE(JSON_EXTRACT(summary_json, '$.digestBaseCount')) AS UNSIGNED)))),
            digest_error = IF(digest_state IN ('sent', 'released', 'failed') AND VALUES(digest_after) IS NOT NULL, '', digest_error),
            digest_after = IF(digest_state IN ('sent', 'released', 'failed') AND VALUES(digest_after) IS NOT NULL, VALUES(digest_after), digest_after),
            digest_state = IF(digest_state IN ('sent', 'released', 'failed') AND VALUES(digest_after) IS NOT NULL, 'pending', digest_state),
            collapse_count = collapse_count + 1, actor_type = VALUES(actor_type), actor_id = VALUES(actor_id),
-           post_id = COALESCE(VALUES(post_id), post_id), thread_id = VALUES(thread_id), summary_json = VALUES(summary_json), updated_at = VALUES(updated_at)`,
+           post_id = COALESCE(VALUES(post_id), post_id), thread_id = VALUES(thread_id), updated_at = VALUES(updated_at)`,
         [row.id, row.tenantId, row.principalType, row.principalId, row.kind, row.projectId, row.channelId, row.conversationId, row.postId, row.threadId,
           row.fileId, row.itemId, row.actorType, row.actorId, JSON.stringify(row.summary), row.collapseKey, row.digestState, digestAfter, at, at],
       );

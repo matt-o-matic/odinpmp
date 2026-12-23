@@ -4812,3 +4812,54 @@ html.dark .rq-modeseg__option--on { background: var(--accent-dark); }
     display: none;
   }
 }
+
+/* A short visible name for an icon-only button, on hover and keyboard focus. The button's
+   aria-label names it for screen readers, so the tip itself is aria-hidden. */
+.icon-tip-host {
+  position: relative;
+}
+
+.icon-tip {
+  position: absolute;
+  bottom: calc(100% + 0.25rem);
+  left: 50%;
+  z-index: 30;
+  display: none;
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.3rem;
+  background: var(--ink);
+  color: var(--surface);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.icon-tip--below {
+  top: calc(100% + 0.25rem);
+  bottom: auto;
+}
+
+.icon-tip--end {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.icon-tip-host:hover > .icon-tip,
+.icon-tip-host:focus-visible > .icon-tip {
+  display: block;
+}
+
+/* Channel screens: buttons in sentence case, so a
+   toolbar does not outweigh the channel and its files. */
+.channels :is(.ghost-button, .primary-button) {
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  letter-spacing: 0;
+  text-transform: none;
+}

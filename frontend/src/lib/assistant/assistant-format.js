@@ -82,11 +82,18 @@ export function pageContextFor(route = {}, { itemId = null } = {}) {
 
 const TEXT_TYPES = /^(text\/|application\/(json|xml|x-yaml|yaml|csv|x-ndjson))/i;
 const TEXT_EXTENSIONS = /\.(txt|md|markdown|csv|tsv|json|xml|ya?ml|log|html?|sql|js|ts|py)$/i;
-export const MAX_TEXT_ATTACHMENT_BYTES = 200 * 1024;
-export const MAX_IMAGE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const DOCUMENT_TYPES = /^application\/(pdf|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation))$/i;
+const DOCUMENT_EXTENSIONS = /\.(pdf|docx|xlsx|pptx)$/i;
+const LEGACY_OFFICE = /\.(doc|xls|ppt)$/i;
+// What the server reads (backend chat-uploads.js): documents and text up to 15 MB, images scaled
+// here first.
+export const MAX_UPLOAD_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+export const MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const ATTACHMENT_ACCEPT = 'image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.html';
 
 export function attachmentKind(file) {
   if (/^image\/(png|jpe?g|gif|webp)$/i.test(file?.type ?? '')) return 'image';
+  if (DOCUMENT_TYPES.test(file?.type ?? '') || DOCUMENT_EXTENSIONS.test(file?.name ?? '')) return 'document';
   if (TEXT_TYPES.test(file?.type ?? '') || TEXT_EXTENSIONS.test(file?.name ?? '')) return 'text';
   return null;
 }
@@ -101,16 +108,28 @@ async function downscaleImage(file, maxSide = 1600) {
   return canvas.toDataURL('image/jpeg', 0.85);
 }
 
-// Reads a picked file into what the API accepts: text, or an image as a (scaled) data URL.
-export async function readAttachment(file) {
+// A picked file as the upload route takes it (POST /api/assistant/uploads): an image scaled to a
+// JPEG here, anything else as it is. `toBase64` turns a File into base64.
+export async function prepareUpload(file, { toBase64 }) {
   const kind = attachmentKind(file);
-  if (!kind) throw new Error(`${file.name}: attach text files (such as .txt, .md, .csv, .json) or images.`);
-  if (kind === 'text') {
-    if (file.size > MAX_TEXT_ATTACHMENT_BYTES) throw new Error(`${file.name} is larger than 200 KB.`);
-    return { mimeType: file.type || 'text/plain', name: file.name, size: file.size, text: await file.text() };
+  if (!kind) {
+    const hint = LEGACY_OFFICE.test(file.name ?? '') ? ' Save it as .docx, .xlsx or .pptx first.' : '';
+    throw new Error(`${file.name}: attach Word, Excel or PowerPoint files (.docx, .xlsx, .pptx), PDFs, text files or images.${hint}`);
   }
-  if (file.size > MAX_IMAGE_ATTACHMENT_BYTES) throw new Error(`${file.name} is larger than 8 MB.`);
-  return { dataUrl: await downscaleImage(file), mimeType: 'image/jpeg', name: file.name, size: file.size };
+  if (kind === 'image') {
+    if (file.size > MAX_IMAGE_ATTACHMENT_BYTES) throw new Error(`${file.name} is larger than 25 MB.`);
+    const dataUrl = await downscaleImage(file);
+    return { contentType: 'image/jpeg', contentsBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), fileName: file.name.replace(/\.[a-z0-9]+$/i, '') + '.jpg', kind };
+  }
+  if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) throw new Error(`${file.name} is larger than 15 MB.`);
+  return { contentType: file.type || '', contentsBase64: await toBase64(file), fileName: file.name, kind };
+}
+
+// What a message sends for each attachment: an upload by id, or a project file by id with its name.
+export function attachmentPayload(entry) {
+  if (entry.uploadId) return { uploadId: entry.uploadId };
+  if (entry.fileId) return { fileId: entry.fileId, mimeType: entry.mimeType || 'application/octet-stream', name: entry.name, ...(Number.isFinite(entry.size) ? { size: entry.size } : {}) };
+  return entry;
 }
 
 // Starter prompts for an empty chat, matched to where the user is.

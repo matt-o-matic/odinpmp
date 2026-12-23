@@ -31,7 +31,7 @@ const trailOf = (tree) => tree.getByRole('navigation', { name: 'Folder' });
 const rowFor = (tree, name) => tree.locator('.project-files__row').filter({ hasText: name });
 
 async function openRow(tree, name) {
-  await tree.getByRole('button', { name: `Show versions and links for ${name}` }).click();
+  await tree.getByRole('button', { name: `Show versions, comments and more for ${name}` }).click();
   return rowFor(tree, name);
 }
 

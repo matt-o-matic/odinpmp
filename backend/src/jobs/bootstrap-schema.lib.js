@@ -76,6 +76,8 @@ import { ensureMysqlPostReplyToSchema } from '../modules/channels/post-reply-to-
 import { ensureMysqlPollsSchema } from '../modules/channels/polls-schema.js';
 import { ensureMysqlSemanticSearchSchema } from '../modules/reporting/search-index.repository.js';
 import { ensureMysqlEmailChangeSchema } from '../modules/users/email-change.js';
+import { ensureMysqlPasswordResetSchema } from '../modules/auth/password-reset.js';
+import { ensureMysqlChatUploadsSchema } from '../modules/assistant/chat-uploads.js';
 
 /**
  * The registered migrations, in the order they run. Schema is created and changed only here:
@@ -192,6 +194,8 @@ export function mysqlMigrationDefinitions({
   ensurePollsSchema = ensureMysqlPollsSchema,
   ensureSemanticSearchSchema = ensureMysqlSemanticSearchSchema,
   ensureEmailChangeSchema = ensureMysqlEmailChangeSchema,
+  ensurePasswordResetSchema = ensureMysqlPasswordResetSchema,
+  ensureChatUploadsSchema = ensureMysqlChatUploadsSchema,
 } = {}) {
   return [
     { id: '0001_agent_execution', version: 1, description: 'Durable agent execution tables', up: ensureAgentExecutionSchema },
@@ -300,6 +304,8 @@ export function mysqlMigrationDefinitions({
     { id: '0108_polls', version: 1, description: 'Polls on posts in channels and direct messages, and one vote per person on each', up: ensurePollsSchema },
     { id: '0109_semantic_search', version: 1, description: 'Semantic search: cached file text for the index, and the index refresh time and version of each workspace', up: ensureSemanticSearchSchema },
     { id: '0110_email_change_requests', version: 1, description: 'Account email changes waiting for the new address to be confirmed', up: ensureEmailChangeSchema },
+    { id: '0111_password_reset_requests', version: 1, description: 'Password reset links: who they are for, who sent them, and when they were used', up: ensurePasswordResetSchema },
+    { id: '0112_assistant_uploads', version: 1, description: 'Files uploaded to the assistant chat, kept 72 hours, and where each was filed', up: ensureChatUploadsSchema },
   ];
 }
 

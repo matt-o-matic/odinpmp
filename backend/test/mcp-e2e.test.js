@@ -136,12 +136,12 @@ test('stdio MCP uses real Odin HTTP routes, sessions, permissions and disposable
   const env = await fixture(t);
   const admin = await env.connect('admin');
   const projectId = 'project-local';
-  await t.test('initialize and discover all 151 tools', async () => {
+  await t.test('initialize and discover all 154 tools', async () => {
     assert.equal(admin.client.getServerVersion().name, 'odin-v2');
     assert.ok(admin.client.getServerCapabilities().tools);
     const { tools } = await admin.client.listTools({}, { timeout: 5000 });
-    assert.equal(tools.length, 151);
-    assert.equal(new Set(tools.map((tool) => tool.name)).size, 151);
+    assert.equal(tools.length, 154);
+    assert.equal(new Set(tools.map((tool) => tool.name)).size, 154);
     assert.ok(admin.client.getInstructions().includes('Dry runs change nothing and check no permissions'));
     const projects = await admin.call('odin_list_projects');
     assert.deepEqual(projects.items.map((project) => project.id), [projectId]);

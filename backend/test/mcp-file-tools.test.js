@@ -146,7 +146,7 @@ test('links: a file goes on a work item and comes off by its link id', async (t)
 
 test('reading a binary, oversized or missing file says what to do instead', async (t) => {
   for (const [status, code, pattern] of [
-    [415, 'not_text', /spreadsheet, slides, an image/],
+    [415, 'not_text', /an image, an older Office format or another binary file/],
     [413, 'text_too_large', /over 5 MB for text, 15 MB for a PDF/],
     [422, 'no_text_extracted', /password-protected, damaged, scanned pages/],
     [503, 'text_busy', /Try again/],

@@ -28,6 +28,8 @@ test('MCP consent shows delegated access and preserves keyboard focus and callba
   await expect(page.getByRole('heading', { name: 'Connect Synthetic MCP client to Odin' })).toBeVisible();
   await expect(page.getByText('Create and change projects, plan items, comments, and boards within your permissions.')).toBeVisible();
   await expect(page.getByRole('listitem').filter({ hasText: syntheticProject.name })).toBeVisible();
+  await expect(page.getByText('Return to an application on this computer that calls itself Synthetic MCP client (http://127.0.0.1:54321)', { exact: true })).toBeVisible();
+  await expect(page.getByText('Odin cannot verify which application on this computer this is.')).toBeVisible();
   const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
   await cancel.focus();
   await expect(cancel).toBeFocused();
@@ -40,6 +42,18 @@ test('MCP consent shows delegated access and preserves keyboard focus and callba
   expect(approval.approved).toBe(true);
   expect(approval.resource).toBe('https://odin.example/mcp');
   api.assertNoUnexpectedRequests();
+});
+
+test('MCP consent shows the exact host of an HTTPS callback without the loopback warning', async ({ page }) => {
+  await consentFixture(page);
+  const httpsCallback = 'https://njovu.example.test/api/odin/oauth/callback';
+  await page.route('**/api/mcp/oauth/consent?**', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+    name: 'Njovu', scopes: ['projects.read'], tenantId: 'tenant-synthetic', projectIds: [], projects: [], redirectUri: httpsCallback }) }));
+  const request = new URLSearchParams(parameters); request.set('client_id', 'njovu'); request.set('redirect_uri', httpsCallback);
+  await page.goto(`/app/mcp/authorize?${request}`);
+  await expect(page.getByRole('heading', { name: 'Connect Njovu to Odin' })).toBeVisible();
+  await expect(page.getByText('Return to njovu.example.test', { exact: true })).toBeVisible();
+  await expect(page.getByText('Odin cannot verify which application')).toHaveCount(0);
 });
 
 test('MCP consent handles denied requests and long names without horizontal overflow', async ({ page }) => {

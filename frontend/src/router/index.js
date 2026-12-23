@@ -4,6 +4,8 @@ import { deniedAccessFor } from '../lib/auth/access.js';
 import { authSession } from '../lib/auth/index.js';
 import WorkspaceInvitationView from '../views/WorkspaceInvitationView.vue';
 import VerifyEmailView from '../views/VerifyEmailView.vue';
+import ForgotPasswordView from '../views/ForgotPasswordView.vue';
+import ResetPasswordView from '../views/ResetPasswordView.vue';
 import WorkspaceAccessConfirmView from '../views/WorkspaceAccessConfirmView.vue';
 import EmailChangeConfirmView from '../views/EmailChangeConfirmView.vue';
 import WorkspaceAccessView from '../views/WorkspaceAccessView.vue';
@@ -62,6 +64,7 @@ import GuestSignInView from '../views/guests/GuestSignInView.vue';
 import { landingRedirect, takeLanding } from '../lib/chat/chat.js';
 import ChatChannelView from '../views/chat/ChatChannelView.vue';
 import ChatDirectView from '../views/chat/ChatDirectView.vue';
+import DirectMessagesView from '../views/DirectMessagesView.vue';
 import ChatHomeView from '../views/chat/ChatHomeView.vue';
 import ChatMentionsView from '../views/chat/ChatMentionsView.vue';
 import ChatOdinView from '../views/chat/ChatOdinView.vue';
@@ -74,6 +77,9 @@ const routes = [
   { path: '/oauth/authorize', name: 'bug-reporter-consent', component: BugReporterConsentView, meta: { requiresAuth: true } },
   { path: '/invites/:inviteToken', name: 'workspace-invitation', component: WorkspaceInvitationView },
   { path: '/verify-email', name: 'verify-email', component: VerifyEmailView },
+  { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { guestOnly: true } },
+  // The link emailed for a password reset; it works with or without a session.
+  { path: '/reset-password', name: 'reset-password', component: ResetPasswordView },
   // Any signed-in person may ask to join another workspace; its admins decide.
   { path: '/workspace-access', name: 'workspace-access', component: WorkspaceAccessView, meta: { requiresAuth: true } },
   // The emailed link carries its token in the fragment and works with or without a session.
@@ -150,6 +156,7 @@ const routes = [
   { path: '/guest/sign-in', name: 'guest-sign-in', component: GuestSignInView, meta: { portal: true } },
   { path: '/guest', name: 'guest-home', component: GuestHomeView, meta: { chatLayout: true, portal: true } },
   { path: '/guest/channels/:channelId', name: 'guest-channel', component: GuestChannelView, meta: { chatLayout: true, portal: true } },
+  { path: '/messages/:conversationId?', name: 'direct-messages', component: DirectMessagesView, meta: { requiresAuth: true } },
   // Odin Chat: its own shell, without Odin's top bar.
   {
     path: '/chat',

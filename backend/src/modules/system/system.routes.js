@@ -2,8 +2,16 @@ import { Router } from 'express';
 
 import { renderOperationalPrometheusMetrics } from '../../lib/operations/operational-state.js';
 
+// When this backend process started: the browser compares it after a lost connection to see
+// that the backend restarted (frontend lib/app/app-status.js).
+const STARTED_AT = new Date().toISOString();
+
 export function createSystemRouter({ operationalState } = {}) {
   const router = Router();
+  // Reachable through the /api/ proxy, so the browser can tell when the backend is back.
+  router.get('/api/health', (_request, response) => {
+    response.set('Cache-Control', 'no-store').json({ ok: true, service: 'odinpmp-backend', startedAt: STARTED_AT });
+  });
 
   const live = (_request, response) => {
     response.json({

@@ -55,8 +55,10 @@ test('the viewer renders Markdown only through the sanitized renderer, and shows
   assert.match(viewer, /<object v-if="kind === 'pdf'"[^>]*type="application\/pdf"/);
   assert.doesNotMatch(viewer, /<iframe/);
   assert.match(viewer, /onProjectRefresh\(/);
-  // Download is the dialog's one submit action.
-  assert.equal((viewer.match(/type="submit"/g) ?? []).length, 1);
+  // Sheet tabs in an embedded workbook must never submit a download.
+  assert.match(viewer, /:as-form="false"/);
+  assert.doesNotMatch(viewer, /type="submit"/);
+  assert.match(viewer, /type="button"[^>]*@click="emit\('download', file\)"/);
   assert.match(panel, /<FilePreviewDialog/);
   assert.match(panel, /fileStorage\.uploadsByParts \? Boolean\(previewKindOf\(file\)\) : canPreviewFile\(file\)/);
 });

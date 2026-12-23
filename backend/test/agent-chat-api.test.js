@@ -88,6 +88,7 @@ test('every turn sends the same instructions and tools, with its own notes just 
   const harness = await createChatTestApp(scripted);
   context.after(harness.close);
   const first = await runChatTurn(harness.app, harness.token, { message: 'Summarize the project please.', projectId: 'project-launch' });
+  assert.equal(first.messages[0].fromComposer, true);
   await runChatTurn(harness.app, harness.token, { chatId: first.id, message: 'What sprints are there?' });
   const [turnOne, turnOneAgain, turnTwo] = scripted.calls.responses;
 

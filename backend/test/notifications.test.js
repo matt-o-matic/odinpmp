@@ -455,7 +455,98 @@ test('a mention read within 10 minutes never emails; unread items roll into one 
   clock.advance(31 * MINUTE);
   await flush();
   assert.equal(to('lead').length, 2);
-  assert.equal(to('lead')[1].subject, '3 new posts in #General (Northwind pursuit)');
+  assert.equal(to('lead')[1].subject, 'Olu Other posted in #General (Northwind pursuit)');
+});
+
+test('a busy channel waits for quiet, counts only new posts and keeps the bell total', async (t) => {
+  const { bell, clock, flush, general, post, sent } = await fixture(t);
+  const channel = await general();
+  const inbox = () => sent.filter((mail) => mail.to === 'user-lead@acme.example');
+  for (let i = 0; i < 19; i++) {
+    if (i) clock.advance(5 * MINUTE);
+    await post('member', channel.id, 'Review ' + i);
+    await flush();
+  }
+  clock.advance(19 * MINUTE);
+  await flush();
+  assert.equal(inbox().length, 0);
+  clock.advance(MINUTE + 1);
+  await flush();
+  assert.deepEqual(inbox().map((mail) => mail.subject), ['19 new posts in #General (Northwind pursuit)']);
+  await post('member', channel.id, 'One more');
+  await post('member', channel.id, 'Two more');
+  clock.advance(31 * MINUTE);
+  await flush();
+  assert.equal(inbox()[1].subject, '2 new posts in #General (Northwind pursuit)');
+  assert.match(inbox()[1].html, /2 new posts in #General/);
+  assert.equal((await bell('lead')).notifications[0].count, 21);
+});
+
+test('a first post in another watched channel restarts the wait for both channels', async (t) => {
+  const { clock, flush, general, ok, post, sent } = await fixture(t);
+  const second = (await ok('lead', 'POST', `${P}/channels`, { name: 'Planning' }, 201)).channel;
+  const inbox = () => sent.filter((mail) => mail.to === 'user-lead@acme.example');
+  await post('member', (await general()).id, 'First channel');
+  clock.advance(25 * MINUTE);
+  await post('member', second.id, 'Second channel');
+  clock.advance(6 * MINUTE);
+  await flush();
+  assert.equal(inbox().length, 0);
+  clock.advance(15 * MINUTE);
+  await flush();
+  assert.equal(inbox().length, 1);
+  assert.match(inbox()[0].html, /First channel/);
+  assert.match(inbox()[0].html, /Second channel/);
+});
+
+test('a channel waits at most two hours and does not hold a mention or direct message', async (t) => {
+  const { app, clock, flush, general, post, sent } = await fixture(t);
+  const channel = await general();
+  const inbox = () => sent.filter((mail) => mail.to === 'user-lead@acme.example');
+  await post('member', channel.id, mention('lead') + ' please check');
+  await app.locals.notificationsRepository.recordNotification({
+    notification: { tenantId: TENANT_ID, principalType: 'user', principalId: USERS.lead.id, kind: 'direct_message',
+      conversationId: 'dm', actorId: USERS.other.id, summary: { actorName: 'Olu Other' }, digestAfter: new Date(clock().getTime() + 10 * MINUTE) },
+    now: clock(),
+  });
+  for (let i = 0; i < 12; i++) {
+    if (i) clock.advance(10 * MINUTE);
+    await post('member', channel.id, 'Work ' + i);
+    await flush();
+    if (i === 3) {
+      assert.equal(inbox().length, 1);
+      assert.match(inbox()[0].html, /mentioned you/);
+      assert.match(inbox()[0].html, /sent you a direct message/);
+      assert.doesNotMatch(inbox()[0].html, /new posts/);
+    }
+  }
+  assert.equal(inbox().length, 1);
+  clock.advance(10 * MINUTE);
+  await flush();
+  assert.equal(inbox()[1].subject, '12 new posts in #General (Northwind pursuit)');
+});
+
+test('a post arriving during email delivery stays pending for the next digest', async (t) => {
+  const { clock, flush, general, post, sent, transport } = await fixture(t);
+  const channel = await general();
+  const deliver = transport.sendMail;
+  let intercepted = false;
+  transport.sendMail = async (mail) => {
+    if (!intercepted && mail.to === 'user-lead@acme.example') {
+      intercepted = true;
+      await post('other', channel.id, 'Arrived in flight');
+    }
+    return deliver(mail);
+  };
+  await post('member', channel.id, 'First');
+  clock.advance(31 * MINUTE);
+  await flush();
+  clock.advance(31 * MINUTE);
+  await flush();
+  const inbox = sent.filter((mail) => mail.to === 'user-lead@acme.example');
+  assert.equal(inbox.length, 2);
+  assert.match(inbox[1].html, /Arrived in flight/);
+  assert.equal(inbox[1].subject, 'Olu Other posted in #General (Northwind pursuit)');
 });
 
 test('chat emails about a poll and a reply in its thread each link to their own post and show a preview, also after a vote', async (t) => {
@@ -486,8 +577,9 @@ test('chat emails about a poll and a reply in its thread each link to their own 
   assert.ok(second, 'a second email');
   assert.deepEqual(hrefs(second), [`${APP}/chat/channels/${PROJECT}/${channel.id}?post=${reply.id}`], 'the reply, marked in the poll’s thread');
   assert.match(second.html, /In reply to: Poll: Lunch on Friday &lt;b&gt;or&lt;\/b&gt; Monday &amp; later\?/, 'the same thread as the first email');
-  assert.match(second.html, /<blockquote>Olu Other: We have chat now<\/blockquote>/);
-  assert.equal(inbox(second), 'Olu Other: We have chat now');
+  assert.equal(second.subject, 'Olu Other posted in #General (Northwind pursuit)');
+  assert.match(second.html, /<blockquote>We have chat now<\/blockquote>/);
+  assert.equal(inbox(second), 'We have chat now');
 
   // The poll's author hears of the reply in their thread, with the same link and thread.
   const author = to('member').at(-1);

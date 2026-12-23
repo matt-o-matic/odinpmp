@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { apiClient, authSession } from '../lib/auth/index.js';
+import { describeConsentDestination } from '../lib/integrations/mcp-consent.js';
 
 const route = useRoute();
 const info = ref(null);
@@ -14,9 +15,8 @@ const parameters = computed(() => {
   return { ...route.query };
 });
 const canWrite = computed(() => info.value?.scopes.includes('projects.write'));
-const redirectOrigin = computed(() => info.value ? new URL(info.value.redirectUri).origin : '');
-// Clients on the person's own computer, such as Claude Code and Codex, return to a loopback address.
-const returnsToThisComputer = computed(() => info.value ? ['localhost', '127.0.0.1', '[::1]'].includes(new URL(info.value.redirectUri).hostname) : false);
+// Clients on the person's own computer, such as Claude Code, Codex and Njovu, return to a loopback address.
+const destination = computed(() => info.value ? describeConsentDestination(info.value) : null);
 watch([() => route.fullPath, () => authSession.state.token, () => authSession.state.currentUser?.tenantId, () => authSession.state.currentUser?.id], async () => {
   const current = ++generation;
   info.value = null;
@@ -72,7 +72,8 @@ function cancel() {
         <ul><li v-for="project in info.projects" :key="project.id">{{ project.name }}</li></ul>
       </template>
       <p>The connection lasts up to 30 days. An administrator can revoke it earlier.</p>
-      <p class="destination">Return to {{ returnsToThisComputer ? `an application on this computer (${redirectOrigin})` : redirectOrigin }}</p>
+      <p class="destination">{{ destination.destination }}</p>
+      <p v-if="destination.warning" class="destination">{{ destination.warning }}</p>
       <div class="actions">
         <button class="btn btn-outline-secondary" type="button" :disabled="busy" @click="cancel">Cancel</button>
         <button class="btn btn-primary" type="button" :disabled="busy" @click="approve">{{ busy ? 'Connecting…' : 'Connect' }}</button>

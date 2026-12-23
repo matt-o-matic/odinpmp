@@ -7,6 +7,7 @@ import request from 'supertest';
 import { computeLinkStatus } from '../src/modules/requirements/requirements-access-links.js';
 import { canonicalJson, createSigningSealer, sha256Hex } from '../src/modules/signing/signing-seal.js';
 import { createRequirementsTestApp, PROJECT_ID } from './helpers/requirements-test-app.js';
+import { createMemoryLargeFileStorage } from './helpers/large-file-fixtures.js';
 
 // Document signing: file audience, signature requests, the emailed code, sealed evidence,
 // completion, decline, cancel, and what stakeholders see.
@@ -26,7 +27,7 @@ function fakeMail() {
 
 async function setup() {
   const mail = fakeMail();
-  const harness = await createRequirementsTestApp({ mailRepository: mail });
+  const harness = await createRequirementsTestApp({ fileStorage: createMemoryLargeFileStorage(), mailRepository: mail });
   const call = (role, method, path, body) => {
     const pending = request(harness.app)[method](path).set('Authorization', `Bearer ${harness.tokens[role]}`);
     return body === undefined ? pending : pending.send(body);
@@ -112,9 +113,21 @@ test('an acceptance request freezes the file version, signs with an emailed code
   const documents = await portal.get('/documents');
   assert.equal(documents.status, 200);
   assert.deepEqual(documents.body.documents.map((entry) => entry.fileName), ['contract.pdf']);
+  const urls = [file, internal].map((entry) => `http://localhost:5173/app/projects/${PROJECT_ID}?file=${entry.id}`);
+  urls.push(...[file, internal].map((entry) => `http://localhost:5173/api/public/requirements/ignored/documents/${entry.id}/content`));
+  urls.push(`http://localhost:5173/api/files/${file.id}/content?version=1`);
+  assert.deepEqual((await portal.post('/link-titles', { urls })).body.titles, ['contract.pdf', null, 'contract.pdf', null, null]);
   assert.deepEqual(documents.body.awaitingMe, [requestId]);
   assert.equal(JSON.stringify(documents.body).includes('riley@client.example'), false, 'no other signer emails');
   assert.equal((await portal.get(`/documents/${internal.id}/content`)).status, 404);
+  for (const action of ['preview-url', 'download-url']) {
+    assert.equal((await portal.get(`/documents/${internal.id}/${action}`)).status, 404);
+    const link = await portal.get(`/documents/${file.id}/${action}?version=1`);
+    assert.equal(link.status, 200);
+    assert.equal(link.body.version, 2);
+    assert.ok(!link.body.url.includes(jamieToken));
+    assert.equal(await textOf(request(harness.app).get(link.body.url)), 'contract v2');
+  }
   assert.equal(await textOf(portal.get(`/documents/${file.id}/content`)), 'contract v2');
   assert.equal(await textOf(portal.get(`/signing/${requestId}/documents/0/content`)), 'contract v1');
 

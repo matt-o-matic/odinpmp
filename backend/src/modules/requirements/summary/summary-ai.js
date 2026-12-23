@@ -12,17 +12,17 @@ import {
 // ../ai/requirements-ai-service.js (createRequirementsAiService exposes summarize()).
 
 export const REQUIREMENTS_SUMMARY_CAPABILITY = 'requirementsSummary';
-export const DEFAULT_SUMMARY_TIMEOUT_MS = 120_000;
+export const SUMMARY_MAX_OUTPUT_TOKENS = 32_000;
 
 /**
  * One structured-output call for the requirementsSummary capability. `resolveRuntime` is
- * the shared requirements runtime (throws ai_not_configured without a key). A call that
- * runs past `timeoutMs` is aborted and counts as a failed run.
+ * the shared requirements runtime (throws ai_not_configured without a key). Odin sets no
+ * deadline of its own: summaries run in the background, and at high reasoning effort one
+ * run can take several minutes. Only the OpenAI client's own request timeout applies.
  */
-export async function summarizeWithOpenAi({ modelInput, resolveRuntime, tenantId, timeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS }) {
+export async function summarizeWithOpenAi({ modelInput, resolveRuntime, tenantId }) {
   const runtime = await resolveRuntime(tenantId, REQUIREMENTS_SUMMARY_CAPABILITY);
   const output = await parseStructuredResponse({
-    abortSignal: timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null,
     client: runtime.client,
     input: [{
       content: [{ text: serializeSummaryModelInput(modelInput), type: 'input_text' }],
@@ -30,7 +30,10 @@ export async function summarizeWithOpenAi({ modelInput, resolveRuntime, tenantId
       type: 'message',
     }],
     instructions: requirementsSummaryInstructions,
-    maxOutputTokens: 6000,
+    // Reasoning tokens count toward this limit. At max effort one topic used 15,671 of them
+    // for a 150-token answer (2026-11-29). With 6000, every call ran out before it wrote any
+    // text, and the run failed as empty output.
+    maxOutputTokens: SUMMARY_MAX_OUTPUT_TOKENS,
     model: runtime.settings.model,
     operationName: REQUIREMENTS_SUMMARY_OPERATION,
     reasoningEffort: runtime.settings.reasoningEffort,

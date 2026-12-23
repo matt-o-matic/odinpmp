@@ -32,15 +32,31 @@ export function describeSummaryStatus({ now = new Date(), status = null, summary
 
 const AI_NOT_CONFIGURED = 'Odin can’t summarize because no AI provider is set up for this workspace. A workspace admin can add one in the AI settings.';
 
-/** Message for a refresh response: `{ outcome: 'ok' | 'failed' | 'no-input' }`. */
+/**
+ * Message for a refresh response: `{ outcome: 'ok' | 'failed' | 'no-input' | 'queued' }`.
+ * A queued run goes on in the background and needs no message: the panel shows
+ * "Refreshing…" until the run arrives (see summaryRefreshArrived).
+ */
 export function describeSummaryRefreshOutcome(result) {
   const outcome = result?.outcome;
+  if (outcome === 'queued') return null;
   if (outcome === 'ok') return { message: 'Odin summary updated.', tone: 'success' };
   if (outcome === 'no-input') return { message: 'Not enough input yet. Odin summarizes once people have contributed to the discussion.', tone: 'info' };
   if (outcome === 'failed') {
     return { message: 'Odin couldn’t refresh the summary. The previous summary is still shown, and Odin will try again.', tone: 'error' };
   }
   return { message: 'Odin summary refreshed.', tone: 'success' };
+}
+
+/**
+ * Whether a background refresh has finished. `started` is the scope's summary status
+ * when the refresh was queued and `status` is its status now. A stored run changes the
+ * last attempt; a run that stored nothing leaves the scope no longer pending.
+ */
+export function summaryRefreshArrived(started, status) {
+  if (!status) return false;
+  if (!status.refreshPending) return true;
+  return (status.lastAttemptAt ?? null) !== (started?.lastAttemptAt ?? null);
 }
 
 /** Message for a refresh request that failed outright. */

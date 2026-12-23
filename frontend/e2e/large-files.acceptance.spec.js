@@ -144,7 +144,7 @@ test.describe('large files', () => {
     if (download) expect((await download).suggestedFilename()).toBe('Contract.pdf');
     expect(api.writes).toContainEqual(['download-url', 'file-contract', '3', null]);
 
-    await row.getByRole('button', { name: 'Show versions and links for Contract.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for Contract.pdf' }).click();
     await expect(row.locator('.project-files__version-row').filter({ hasText: 'Version 1' }).getByText('Deleted')).toBeVisible();
     await expect(row.getByRole('button', { name: 'Delete version 1' })).toHaveCount(0);
     await expect(row.getByRole('button', { name: 'Delete version 3' })).toHaveCount(0);
@@ -162,7 +162,7 @@ test.describe('large files', () => {
     await authenticateSyntheticUser(page);
     const panel = await openVault(page);
     const row = rowFor(panel, 'Contract.pdf');
-    await row.getByRole('button', { name: 'Show versions and links for Contract.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for Contract.pdf' }).click();
     await row.getByRole('button', { name: 'New version' }).click();
     const dialog = page.locator('dialog.rq-dialog[open]');
     await expect(dialog.getByText('Up to 1.00 GB.')).toBeVisible();

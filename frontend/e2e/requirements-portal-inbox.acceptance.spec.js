@@ -136,6 +136,18 @@ test.describe('Client portal inbox', () => {
 });
 
 test.describe('Portal question page', () => {
+  test('a question description renders its Markdown as a list', async ({ page }) => {
+    const world = createReviewWorld();
+    world.portal.topics.find((entry) => entry.id === 'topic-price-calc').rationale = 'A payment total does not show which invoices became paid.\n\nOptions:\n- **(Recommended)** Record one invoice at a time.\n- Split the payment in the portal.\n\nSuggested owner: finance';
+    const { api, errors } = await openPortal(page, { world });
+    await page.getByRole('link', { name: 'How do price estimates get calculated, and by which service?' }).click();
+    const description = page.locator('.rq-topic-head__main .rq-md');
+    await expect(description.getByRole('listitem')).toHaveCount(2);
+    await expect(description.locator('strong')).toHaveText('(Recommended)');
+    expect(errors).toEqual([]);
+    api.assertNoUnexpectedRequests();
+  });
+
   test('a stakeholder reads the Odin summary, comments, replies, votes, edits and deletes their own comment, with no status controls', async ({ page }, testInfo) => {
     const { api, errors, world } = await openPortal(page);
     await page.getByRole('link', { name: 'How do price estimates get calculated, and by which service?' }).click();

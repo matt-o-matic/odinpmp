@@ -427,3 +427,97 @@ test('MySQL refresh rejects wrong clients and resources before consuming a token
   for (const request of [{ clientId: 'other', resource: RESOURCE }, { clientId: 'client', resource: 'https://other.example.test/mcp' }]) assert.equal(await repo.rotateRefresh({ ...request, tokenHash: 'old', tokens: [], now: Date.now() }), false);
   assert.deepEqual(updates, []);
 });
+
+test('the built-in Njovu client needs no registration or metadata fetch and binds one application per tenant', async () => {
+  const httpsCallback = 'https://njovu.example.test/api/odin/oauth/callback';
+  const fetched = [];
+  const f = await fixture({ njovuRedirectUris: [httpsCallback], resolveClientMetadata: async id => { fetched.push(id); return { client_id: id, client_name: 'Codex', redirect_uris: ['http://127.0.0.1/callback'] }; } });
+  const before = f.repository.state.clients.size;
+  const input = (redirectUri, overrides = {}) => f.params({ client_id: 'njovu', redirect_uri: redirectUri, ...overrides });
+  const connect = async (user, redirectUri) => {
+    const authorized = await f.service.authorize({ user, input: { ...input(redirectUri), approved: true } });
+    const tokens = await f.redeem(new URL(authorized.redirectTo).searchParams.get('code'), { client_id: 'njovu', redirect_uri: redirectUri });
+    return { tokens, grant: await f.service.authenticateAccess(tokens.access_token) };
+  };
+  const preview = await f.service.consentInfo({ user: f.reader, input: input('http://127.0.0.1:50001/api/odin/oauth/callback') });
+  assert.equal(preview.name, 'Njovu');
+  assert.equal(f.repository.state.clients.size, before);
+  // Concurrent first approvals in one tenant create a single application.
+  const loopback = ['http://127.0.0.1:50001/api/odin/oauth/callback', 'http://localhost:50002/api/odin/oauth/callback', 'http://[::1]:50003/api/odin/oauth/callback'];
+  const first = await Promise.all([...loopback, httpsCallback].map(uri => connect(f.reader, uri)));
+  assert.equal(f.repository.state.clients.size, before + 1);
+  assert.equal(new Set(first.map(({ grant }) => grant.grant.applicationId)).size, 1);
+  assert.equal(first[0].grant.user.id, 'reader');
+  assert.equal(first[0].grant.grant.clientName, 'Njovu');
+  assert.deepEqual(fetched, []);
+  const renewed = await f.refresh(first[0].tokens.refresh_token, { client_id: 'njovu' });
+  assert.ok(await f.service.authenticateAccess(renewed.access_token));
+  await assert.rejects(f.refresh(first[1].tokens.refresh_token), oauthError('invalid_grant'));
+  // A second tenant gets its own application.
+  const otherTenant = { ...f.admin, memberships: [f.admin.memberships[1], f.admin.memberships[0]] };
+  const other = await connect(otherTenant, loopback[0]);
+  assert.equal(other.grant.grant.tenantId, 'tenant-b');
+  assert.notEqual(other.grant.grant.applicationId, first[0].grant.grant.applicationId);
+  assert.equal(f.repository.state.clients.size, before + 2);
+  for (const redirectUri of ['https://other.example.test/api/odin/oauth/callback', 'https://njovu.example.test/api/odin/oauth/callbacks', 'https://njovu.example.test:444/api/odin/oauth/callback',
+    'http://njovu.example.test/api/odin/oauth/callback', 'http://10.0.0.5:50001/api/odin/oauth/callback', 'https://127.0.0.1:50001/api/odin/oauth/callback',
+    'http://127.0.0.1:50001/api/odin/oauth/callback?x=1', `${httpsCallback}?x=1`, 'http://127.0.0.1:50001/callback']) {
+    await assert.rejects(f.service.consentInfo({ user: f.reader, input: input(redirectUri) }), oauthError('invalid_request'), redirectUri);
+    await assert.rejects(f.service.authorize({ user: f.reader, input: { ...input(redirectUri), approved: true } }), oauthError('invalid_request'), redirectUri);
+  }
+  await assert.rejects(f.service.authorize({ user: f.reader, input: { ...input(loopback[0], { scope: 'projects.read admin' }), approved: true } }));
+  assert.equal(f.repository.state.clients.size, before + 2);
+  // Admin revocation in tenant A ends its Njovu grants and leaves tenant B's.
+  await f.service.revokeClient({ user: f.admin, clientId: first[0].grant.grant.clientId });
+  await assert.rejects(f.service.authenticateAccess(renewed.access_token), oauthError('invalid_token', 401));
+  await assert.rejects(f.refresh(renewed.refresh_token, { client_id: 'njovu' }), oauthError('invalid_grant'));
+  assert.ok(await f.service.authenticateAccess(other.tokens.access_token));
+  // CIMD clients still resolve their metadata document.
+  await f.service.consentInfo({ user: f.reader, input: f.params({ client_id: 'https://chatgpt.com/oauth/codex/client.json', redirect_uri: 'http://127.0.0.1:1234/callback' }) });
+  assert.deepEqual(fetched, ['https://chatgpt.com/oauth/codex/client.json']);
+});
+
+test('Njovu callbacks follow the current configuration, also in tenants that connected before a change', async () => {
+  const loopback = 'http://127.0.0.1:50001/api/odin/oauth/callback', httpsCallback = 'https://njovu.example.test/api/odin/oauth/callback';
+  const f = await fixture();
+  const input = redirectUri => ({ ...f.params({ client_id: 'njovu', redirect_uri: redirectUri }), approved: true });
+  await f.service.authorize({ user: f.reader, input: input(loopback) });
+  await assert.rejects(f.service.authorize({ user: f.reader, input: input(httpsCallback) }), oauthError('invalid_request'));
+  const configured = createMcpOAuthService({ repository: f.repository, platformRepository: f.platformRepository, authRepository: f.authRepository, identityRepository: { async resolveUserCapabilities() { return []; } }, resourceUrl: RESOURCE, njovuRedirectUris: [httpsCallback] });
+  const authorized = await configured.authorize({ user: f.reader, input: input(httpsCallback) });
+  assert.equal(new URL(authorized.redirectTo).origin, 'https://njovu.example.test');
+  assert.throws(() => createMcpOAuthService({ repository: f.repository, platformRepository: f.platformRepository, authRepository: f.authRepository, resourceUrl: RESOURCE, njovuRedirectUris: ['http://njovu.example.test/api/odin/oauth/callback'] }));
+});
+
+test('removing a Njovu HTTPS callback refuses consent, approval and codes issued before the removal', async () => {
+  const loopback = 'http://127.0.0.1:50001/api/odin/oauth/callback', httpsCallback = 'https://njovu.example.test/api/odin/oauth/callback';
+  const f = await fixture({ njovuRedirectUris: [httpsCallback] });
+  const input = redirectUri => f.params({ client_id: 'njovu', redirect_uri: redirectUri });
+  const issue = async (service, redirectUri) => new URL((await service.authorize({ user: f.reader, input: { ...input(redirectUri), approved: true } })).redirectTo).searchParams.get('code');
+  const redeemWith = (service, code, redirectUri) => service.exchange({ grant_type: 'authorization_code', client_id: 'njovu', code, redirect_uri: redirectUri, code_verifier: 'v'.repeat(64), resource: RESOURCE });
+  const granted = await redeemWith(f.service, await issue(f.service, httpsCallback), httpsCallback);
+  const pendingHttps = await issue(f.service, httpsCallback);
+  const pendingLoopback = await issue(f.service, loopback);
+  // A restart without the HTTPS callback: the same stored codes, a new configuration.
+  const restarted = createMcpOAuthService({ repository: f.repository, platformRepository: f.platformRepository, authRepository: f.authRepository, identityRepository: { async resolveUserCapabilities() { return []; } }, resourceUrl: RESOURCE, now: () => Date.parse('2026-10-01T12:00:00Z'), njovuRedirectUris: [] });
+  await assert.rejects(restarted.consentInfo({ user: f.reader, input: input(httpsCallback) }), oauthError('invalid_request'));
+  await assert.rejects(restarted.authorize({ user: f.reader, input: { ...input(httpsCallback), approved: true } }), oauthError('invalid_request'));
+  await assert.rejects(redeemWith(restarted, pendingHttps, httpsCallback), oauthError('invalid_grant'));
+  // The refused code was not consumed: the old configuration could still redeem it.
+  assert.ok((await redeemWith(f.service, pendingHttps, httpsCallback)).access_token);
+  // Loopback codes stay redeemable, and grants issued before the removal are not revoked.
+  assert.ok((await redeemWith(restarted, pendingLoopback, loopback)).access_token);
+  assert.ok(await restarted.authenticateAccess(granted.access_token));
+  assert.ok((await restarted.exchange({ grant_type: 'refresh_token', client_id: 'njovu', refresh_token: granted.refresh_token, resource: RESOURCE })).access_token);
+});
+
+test('Njovu loopback callbacks need a port from 1 to 65535', async () => {
+  const f = await fixture();
+  const input = redirectUri => f.params({ client_id: 'njovu', redirect_uri: redirectUri });
+  assert.ok(await f.service.consentInfo({ user: f.reader, input: input('http://127.0.0.1:1/api/odin/oauth/callback') }));
+  assert.ok(await f.service.consentInfo({ user: f.reader, input: input('http://[::1]:65535/api/odin/oauth/callback') }));
+  for (const redirectUri of ['http://127.0.0.1:0/api/odin/oauth/callback', 'http://localhost:0/api/odin/oauth/callback', 'http://[::1]:0/api/odin/oauth/callback', 'http://127.0.0.1:65536/api/odin/oauth/callback']) {
+    await assert.rejects(f.service.consentInfo({ user: f.reader, input: input(redirectUri) }), oauthError('invalid_request'), redirectUri);
+    await assert.rejects(f.service.authorize({ user: f.reader, input: { ...input(redirectUri), approved: true } }), oauthError('invalid_request'), redirectUri);
+  }
+});

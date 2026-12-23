@@ -46,7 +46,7 @@ const GINA = { email: 'gina@northwind.example', name: 'Gina Guest', organization
 const mention = (key) => `@[${USERS[key].name}](user:${USERS[key].id})`;
 const start = Date.parse('2026-11-14T09:00:00.000Z');
 
-async function fixture(t) {
+async function fixture(t, { fetchPageTitle } = {}) {
   const clock = { now: start };
   const at = () => new Date(clock.now);
   const authRepository = await createInMemoryAuthRepository({
@@ -91,6 +91,7 @@ async function fixture(t) {
   const sessionsRepository = createInMemorySessionsRepository();
   const tokenService = createTokenService({ issuer: 'odin-chat-fixture', secret: 'disposable-odin-chat-fixture-secret' });
   const app = createApp({
+    fetchPageTitle,
     accessReviewCampaignSweepIntervalMs: 0, agentMonitorSweepIntervalMs: 0, assistantStaleRunSweepIntervalMs: 0, domainEventSweepIntervalMs: 0,
     changeSettleMs: 0, frontendAppUrl: 'https://app.example/app', reportSubscriptionSweepIntervalMs: 0, reportingWarehouseSweepIntervalMs: 0, webhookSweepIntervalMs: 0, workflowAutomationSweepIntervalMs: 0,
     accessRepository: createInMemoryAccessRepository(), assistantRepository: createInMemoryAssistantRepository(), authRepository, complianceRepository: createInMemoryComplianceRepository(),
@@ -196,6 +197,49 @@ async function fixture(t) {
   }
   return { app, authRepository, channel, clock, dm, mailRepository, ok, openStream, post, projectRepository, scanAll, send, setConsulting, sidebar, until, upload, C, P, absolute, tokens };
 }
+
+test('link titles follow the reader’s File Vault access and never fetch Odin links as web pages', async (t) => {
+  const requests = [];
+  const { ok, send, setConsulting, P } = await fixture(t, { fetchPageTitle: async (url) => {
+    requests.push(url.href);
+    return 'Public page';
+  } });
+  const endpoint = '/api/chat/link-titles';
+  const file = (await ok('lead', 'POST', `${P(ENG)}/files`, {
+    fileContentsBase64: Buffer.from('test').toString('base64'), fileDescription: '', fileName: 'Scope & dates.txt',
+    fileType: 'text/plain', targetId: ENG, targetType: 'project',
+  }, 201)).file;
+  const urls = [
+    `https://app.example/app/engagements/${ENG}/files?file=${file.id}`,
+    `https://app.example/api/files/${file.id}/content`,
+    `https://app.example/app/projects/${DEL}?file=${file.id}`,
+    'https://app.example/app/access/private',
+    'https://example.org/guide#part',
+  ];
+  const titles = async (user) => (await ok(user, 'POST', endpoint, { urls })).titles;
+  assert.equal((await send(null, 'POST', endpoint, { urls })).status, 401);
+  assert.deepEqual(await titles('member'), [file.fileName, file.fileName, null, null, null]);
+  assert.deepEqual(await titles('outsider'), [null, null, null, null, null]);
+  assert.deepEqual(await titles('stranger'), [null, null, null, null, null]);
+  assert.deepEqual(requests, []);
+  for (const user of ['member', 'stranger']) {
+    const sent = await ok(user, 'POST', endpoint, { urls, web: true });
+    assert.deepEqual(sent.titles, [null, null, null, null, 'Public page']);
+  }
+  await ok('lead', 'POST', `${P(ENG)}/files/${file.id}/versions`, {
+    expectedVersion: 1, fileContentsBase64: Buffer.from('revision').toString('base64'), fileName: 'Revised scope.txt',
+  }, 201);
+  const content = urls[1];
+  const versions = [content, `${content}?version=1`, `${content}?version=3`, `${content}?version=0`];
+  const details = await ok('member', 'POST', endpoint, { urls: versions });
+  assert.deepEqual(details.files.map((entry) => entry && [entry.id, entry.projectId, entry.version]), [[file.id, ENG, 2], [file.id, ENG, 1], null, null]);
+  assert.equal((await ok('outsider', 'POST', endpoint, { urls: versions })).files, undefined);
+  assert.deepEqual((await ok('member', 'POST', endpoint, { urls: versions })).titles, ['Revised scope.txt', file.fileName, null, null]);
+  assert.deepEqual((await ok('outsider', 'POST', endpoint, { urls: versions })).titles, [null, null, null, null]);
+  await setConsulting(false);
+  assert.deepEqual(await titles('lead'), [null, null, null, null, null]);
+  assert.deepEqual(requests, ['https://example.org/guide', 'https://example.org/guide']);
+});
 
 test('the sidebar lists every channel the person is in across projects and engagements, with unread and mention counts', async (t) => {
   const f = await fixture(t);

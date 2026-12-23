@@ -11,7 +11,7 @@ import { HttpError } from '../../../lib/errors/http-error.js';
 import { DEFAULT_PLAN_TIMEOUT_MS, draftPlanWithOpenAi, proposeWorkWithOpenAi } from '../plans/plan-ai.js';
 import { createLocalFixturePlanAi } from '../plans/plan-fixture.js';
 import { draftQuestionsOutputSchema } from '../requirements.schema.js';
-import { DEFAULT_SUMMARY_TIMEOUT_MS, summarizeWithOpenAi } from '../summary/summary-ai.js';
+import { summarizeWithOpenAi } from '../summary/summary-ai.js';
 import { createLocalFixtureSummaryAi } from '../summary/summary-fixture.js';
 import { createLocalFixtureRequirementsAiProvider } from './local-fixture-provider.js';
 import {
@@ -99,7 +99,6 @@ export function createOpenAiRequirementsAiProvider({
   defaultModel = '',
   openAiFactory = null,
   planTimeoutMs = DEFAULT_PLAN_TIMEOUT_MS,
-  summaryTimeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS,
   tenantsRepository = null,
 } = {}) {
   const resolveRuntime = createRequirementsOpenAiRuntime({ capabilityDefaults, defaultApiKey, defaultModel, openAiFactory, tenantsRepository });
@@ -107,7 +106,7 @@ export function createOpenAiRequirementsAiProvider({
   return {
     provider: 'openai',
     async summarize({ modelInput, tenantId }) {
-      return summarizeWithOpenAi({ modelInput, resolveRuntime, tenantId, timeoutMs: summaryTimeoutMs });
+      return summarizeWithOpenAi({ modelInput, resolveRuntime, tenantId });
     },
     async draftPlan({ modelInput, tenantId }) {
       return draftPlanWithOpenAi({ modelInput, resolveRuntime, tenantId, timeoutMs: planTimeoutMs });
@@ -165,7 +164,6 @@ export function createRequirementsAiService({
   openAiFactory = null,
   planTimeoutMs = DEFAULT_PLAN_TIMEOUT_MS,
   provider = 'openai',
-  summaryTimeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS,
   tenantsRepository = null,
 } = {}) {
   if (selectRequirementsAiProvider({ nodeEnv, provider }) === 'local-fixture') {
@@ -175,5 +173,5 @@ export function createRequirementsAiService({
       summarize: createLocalFixtureSummaryAi().summarize,
     };
   }
-  return createOpenAiRequirementsAiProvider({ capabilityDefaults, defaultApiKey, defaultModel, openAiFactory, planTimeoutMs, summaryTimeoutMs, tenantsRepository });
+  return createOpenAiRequirementsAiProvider({ capabilityDefaults, defaultApiKey, defaultModel, openAiFactory, planTimeoutMs, tenantsRepository });
 }

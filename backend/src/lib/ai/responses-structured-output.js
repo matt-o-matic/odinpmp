@@ -318,6 +318,7 @@ function logStructuredOutputFailure({
   issues = [],
   model,
   operationName,
+  response = null,
   schemaName,
   stage,
 }) {
@@ -328,6 +329,13 @@ function logStructuredOutputFailure({
       issueSummaries: (issues ?? []).map((issue) => formatIssueForPrompt(issue)),
       model,
       operationName,
+      // Shows why a response came back empty, for example a token limit that reasoning used up.
+      ...(response ? {
+        incompleteReason: response.incomplete_details?.reason ?? null,
+        outputTokens: response.usage?.output_tokens ?? null,
+        reasoningTokens: response.usage?.output_tokens_details?.reasoning_tokens ?? null,
+        responseStatus: response.status ?? null,
+      } : {}),
       schemaName,
       stage,
     },
@@ -505,6 +513,7 @@ export async function generateValidatedStructuredOutput({
       logStructuredOutputFailure({
         attemptNumber,
         error: parseResult?.error,
+        response,
         issues,
         model,
         operationName,

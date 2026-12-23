@@ -10,6 +10,9 @@
 // A channel file's preview-url and download-url sign links this fixture serves: a 1-pixel PNG for
 // images, a small PDF otherwise. `world.previews[fileId]` overrides the preview ({ kind, reason }),
 // and `world.scanning[fileId] = n` answers its next n preview-url calls with "still scanning".
+// Files and navigation: the project's file list
+// (every channel's files), the file tree's counts, `world.guests[channelId]` for a channel's
+// guests, and files on comments.
 import { pollRoute, presentPoll, storedPoll } from './polls-fixture.js';
 
 const API_ORIGIN = 'http://localhost:3001';
@@ -111,7 +114,7 @@ export async function installChannelsApi(page, { userId = 'user-synthetic', worl
   };
   const presentFile = (file) => ({
     audience: 'internal', contentType: file.contentType, createdAt: file.createdAt, description: '', editing: file.editing ?? null, fileName: file.fileName, fileSize: file.fileSize,
-    folderId: file.folderId ?? null, id: file.id, links: [], projectId: world.projectId, scanStatus: 'clean', targetId: file.targetId, targetName: world.channels.find((channel) => channel.id === file.targetId)?.name ?? null,
+    folderId: file.folderId ?? null, folderPath: world.folders.find((folder) => folder.id === file.folderId)?.name ?? null, id: file.id, links: [], projectId: world.projectId, scanStatus: 'clean', targetId: file.targetId, targetName: world.channels.find((channel) => channel.id === file.targetId)?.name ?? null,
     targetType: 'channel', updatedAt: file.updatedAt, uploadedBy: { id: userId, name: PEOPLE[userId].name }, version: file.version, versionNote: '', versionUploadedAt: file.updatedAt,
   });
   const people = Object.entries(PEOPLE).filter(([id]) => id !== userId).map(([id, person]) => ({ detail: 'Team', kind: 'team', name: person.name, ref: `user:${id}` }));
@@ -156,6 +159,7 @@ export async function installChannelsApi(page, { userId = 'user-synthetic', worl
         (world.typing ??= []).push({ ...body(), channelId: channel.id, userId });
         return json(route, { ok: true });
       }
+      if (action === 'guests' && method === 'GET') return json(route, { canManage: true, guests: world.guests?.[channel.id] ?? [], ok: true, otherGuests: [] });
       if (action === 'mentionables') return json(route, { ok: true, people: world.odin?.available && channel.odinEnabled !== false ? [{ detail: 'AI assistant', kind: 'odin', name: 'Odin', ref: 'odin:odin' }, ...people] : people });
       if (action === 'folders') {
         if (method === 'POST') {
@@ -229,6 +233,13 @@ export async function installChannelsApi(page, { userId = 'user-synthetic', worl
 
     // The channel library: files on a channel target, saved as base64 (no uploads in parts here).
     if (sub === '/file-storage') return json(route, { canDeleteVersions: true, maxUploadBytes: 15_000_000, ok: true, storage: { bytes: 0, files: world.files.length, versions: 0 }, uploadsByParts: false });
+    if (sub === '/files' && method === 'GET' && url.searchParams.get('targetType') === 'project') {
+      return json(route, { canWrite: true, files: world.files.map(presentFile), ok: true });
+    }
+    if (sub === '/file-tree' && method === 'GET') {
+      const count = (channelId) => world.files.filter((file) => file.targetId === channelId).length;
+      return json(route, { canManage: true, channels: world.channels.map((channel) => ({ archived: Boolean(channel.archivedAt), fileCount: count(channel.id), folders: world.folders.filter((folder) => folder.channelId === channel.id), guestCount: (world.guests?.[channel.id] ?? []).length, id: channel.id, isGeneral: channel.isGeneral, name: channel.name, totalFileCount: count(channel.id) })), ok: true, project: { id: world.projectId, name: 'Synthetic Delivery Plan' }, rootFileCount: 0 });
+    }
     if (sub === '/files' && method === 'GET' && url.searchParams.get('targetType') === 'channel') {
       const channelId = url.searchParams.get('targetId');
       return json(route, { canWrite: true, files: world.files.filter((file) => file.targetId === channelId).map(presentFile), ok: true });
@@ -278,7 +289,7 @@ export async function installChannelsApi(page, { userId = 'user-synthetic', worl
       if (method === 'POST') {
         record();
         const input = body();
-        const comment = { authorId: userId, body: input.body, createdAt: now(), fileVersion: file.version, id: nextId('comment'), parentId: input.parentId ?? null, targetId: file.id, targetType: 'file' };
+        const comment = { authorId: userId, body: input.body ?? '', createdAt: now(), fileIds: input.fileIds ?? [], fileVersion: file.version, id: nextId('comment'), parentId: input.parentId ?? null, targetId: file.id, targetType: 'file' };
         world.comments.push(comment);
         return json(route, { channelId: file.targetId, comment: { ...presentPost(comment), replies: [] }, mentioned: [], ok: true }, 201);
       }

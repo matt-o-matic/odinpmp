@@ -1,13 +1,14 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
 
-import { useAttachmentTray } from '../../lib/channels/attachment-tray.js';
-import { dragHasFiles } from '../../lib/channels/attachments.js';
+import { MAX_MESSAGE_FILES, useAttachmentTray } from '../../lib/channels/attachment-tray.js';
+import { POST_FILES_KEY, dragHasFiles } from '../../lib/channels/attachments.js';
 import { odinConfirmationNote, postTimeLabel, replyTagFor, threadOdinReplying } from '../../lib/channels/channels.js';
 import { quoteFor } from '../../lib/channels/reactions.js';
 import AssistantChangesCard from '../assistant/AssistantChangesCard.vue';
 import OdinAvatar from '../chat/OdinAvatar.vue';
 import RequirementsCommentEditor from '../requirements/RequirementsCommentEditor.vue';
+import AttachMenu from './AttachMenu.vue';
 import AttachmentTray from './AttachmentTray.vue';
 import ChannelPostBody from './ChannelPostBody.vue';
 import PostAttachments from './PostAttachments.vue';
@@ -147,12 +148,19 @@ function onReplyDrop(event) {
   replyFiles.takeDrop(event);
 }
 
-function pickReplyFiles(event) {
-  const picked = [...(event.target.files ?? [])];
-  event.target.value = '';
+function addReplyFiles(picked) {
   replyFileError.value = '';
   replyFiles.add(picked);
 }
+
+function linkReplyFiles(files) {
+  replyFileError.value = '';
+  replyFiles.addLinked(files);
+}
+
+// The conversation's channel, project and session, for Choose from files in the reply box.
+const filesContext = inject(POST_FILES_KEY, null);
+const replyChannel = computed(() => filesContext?.channel?.() ?? null);
 
 watch(replyDraft, (text) => {
   if (replying.value) emit('reply-typing', { parentId: props.post.id, text });
@@ -187,7 +195,7 @@ watch(editing, async (open) => {
             <span v-else-if="quoted.missing" class="channel-post__quote-text">Earlier message</span>
             <span v-else class="channel-post__quote-text"><strong>{{ quoted.author }}:</strong> {{ quoted.text }}</span>
           </button>
-          <ChannelPostBody v-if="bodyShown && !editing" class="channel-post__body" :body="post.body" />
+          <ChannelPostBody v-if="bodyShown && !editing" class="channel-post__body" :body="post.body" :generated="isOdin" />
           <PostPoll v-if="post.poll && !post.deleted && !editing" :poll="post.poll" :post-id="post.id" @update="(poll) => emit('poll-update', { poll, post })" />
           <PostAttachments v-if="post.attachments?.length && !editing" :files="post.attachments" @open-file="emit('open-file', $event)" />
           <section v-if="confirmation" class="channel-post__confirm" :class="{ 'channel-post__confirm--open': confirmation.canResolve }" aria-label="Odin is asking to confirm">
@@ -291,10 +299,17 @@ watch(editing, async (open) => {
               </button>
             </p>
             <template v-if="filesAllowed">
-              <input :id="`${uid}-reply-files`" class="visually-hidden" type="file" multiple :disabled="busy" @change="pickReplyFiles" />
-              <label class="channel-post__attach" :for="`${uid}-reply-files`" title="Attach files">
-                <i class="bi bi-paperclip" aria-hidden="true"></i><span class="visually-hidden">Attach files</span>
-              </label>
+              <AttachMenu
+                :channel="replyChannel"
+                compact
+                :disabled="busy"
+                :limit="MAX_MESSAGE_FILES - replyFiles.entries.value.length"
+                :project-id="filesContext?.projectId?.() ?? ''"
+                :taken="replyFiles.entries.value.map((entry) => entry.fileId).filter(Boolean)"
+                :token="filesContext?.token?.() ?? ''"
+                @link="linkReplyFiles"
+                @upload="addReplyFiles"
+              />
             </template>
             <span v-if="busy && progress" class="channel-post__progress" role="status">{{ progress }}</span>
             <button class="ghost-button ghost-button--compact" type="button" :disabled="busy" @click="emit('cancel')">Cancel</button>

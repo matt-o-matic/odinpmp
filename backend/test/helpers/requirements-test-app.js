@@ -44,6 +44,7 @@ export const MAIL_REPLY_DOMAIN = 'reply.odin.test';
 export async function createRequirementsTestApp({
   assistantAiService = undefined,
   clockOffsetMs = 0,
+  fileStorage = undefined,
   mailRepository = undefined,
   rateLimiter = undefined,
   requirementsAiService = undefined,
@@ -65,6 +66,7 @@ export async function createRequirementsTestApp({
   });
   const projectRepository = createInMemoryProjectsRepository({
     authRepository,
+    fileStorage,
     seed: {
       projectMemberships: {
         [OTHER_PROJECT_ID]: [{ id: ROLE_USERS.member.id, role: 'member' }],
@@ -91,6 +93,7 @@ export async function createRequirementsTestApp({
     assistantStaleRunSweepIntervalMs: 0,
     authRepository,
     domainEventSweepIntervalMs: 0,
+    fileStorage,
     frontendAppUrl: 'http://localhost:5173/app',
     inboundMailWebhookSecret: INBOUND_MAIL_SECRET,
     liveEventBus,

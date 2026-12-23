@@ -1,6 +1,7 @@
 // How notifications rows read from MySQL (migration 0102), shared by the notifications and
 // digest repositories.
 
+export const UNSEEN_DELAY_MS = 10 * 60_000;
 export const iso = (value) => (value ? new Date(value).toISOString() : null);
 
 export const NOTIFICATION_COLUMNS = `id, tenant_id, principal_type, principal_id, kind, project_id, channel_id, conversation_id, post_id, thread_id,

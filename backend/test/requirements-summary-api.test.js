@@ -133,6 +133,43 @@ test('the refresh endpoint needs project.collaborate; viewers, outsiders, and st
   assert.equal(ai.calls.length, 2);
 });
 
+test('a slow run goes on in the background: refresh answers "queued" and the run arrives as a live event', async () => {
+  let finish;
+  const ai = summaryAiStub((args) => new Promise((resolve) => {
+    finish = () => resolve({ model: 'stub-model', output: summarizeWithLocalFixture(args.modelInput) });
+  }));
+  const harness = await createRequirementsTestApp({ requirementsAiService: ai });
+  const engine = harness.app.locals.requirementsSummaries;
+  const topic = await harness.createTopic({ prompt: 'Should clients see a price estimate?' });
+  const first = await comment(harness, 'member', topic.id, 'Show the estimate before booking.');
+  await comment(harness, 'editor', topic.id, '+1, show it early.', first.id);
+
+  const arrived = [];
+  let announce;
+  const announced = new Promise((resolve) => { announce = resolve; });
+  harness.liveEventBus.subscribe(LIVE_EVENT_CHANNELS.project(PROJECT_ID), (event) => {
+    if (event.type !== SUMMARY_EVENT) return;
+    arrived.push({ pending: engine.isPending(topicJob(topic.id)), status: event.status });
+    announce();
+  });
+
+  const queued = await harness.as('member').post(`/topics/${topic.id}/summary/refresh`);
+  assert.equal(queued.status, 200, JSON.stringify(queued.body));
+  assert.equal(queued.body.outcome, 'queued');
+  assert.equal(queued.body.run, null);
+  assert.equal(queued.body.summary, null, 'no summary yet');
+  assert.equal(queued.body.summaryStatus.refreshPending, true);
+  assert.equal(ai.calls.length, 1, 'the model call is under way');
+
+  finish();
+  await announced;
+  assert.deepEqual(arrived, [{ pending: false, status: 'ok' }], 'the event goes out once the topic is no longer pending');
+  const detail = await harness.as('viewer').get(`/topics/${topic.id}`);
+  assert.equal(detail.body.topic.summaryStatus.refreshPending, false);
+  assert.equal(detail.body.topic.summaryStatus.lastAttemptStatus, 'ok');
+  assert.ok(detail.body.topic.summary?.id, 'the background run is the current summary');
+});
+
 test('without a summary provider, refresh says AI is not configured unless no model is needed', async () => {
   const harness = await createRequirementsTestApp();
   const topic = await harness.createTopic({ prompt: 'Which browsers?' });

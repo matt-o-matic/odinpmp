@@ -15,6 +15,10 @@ const wcagTags = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
 test('a team member formats a comment, links it, and tags a stakeholder; it is stored as Markdown', async ({ page }, testInfo) => {
   const api = await installSyntheticApi(page);
   const requirements = await installRequirementsApi(page, defaultRequirementsScenario());
+  await page.route('**/api/chat/link-titles', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ urls: ['https://odin.test/pricing'], web: true });
+    return route.fulfill({ json: { ok: true, titles: ['Pricing'] } });
+  });
   await authenticateSyntheticUser(page);
   await page.goto(`${base}/topics/topic-reminder`);
 
@@ -74,8 +78,9 @@ test('a team member formats a comment, links it, and tags a stakeholder; it is s
 
   await page.getByRole('button', { name: 'Post comment' }).click();
   await expect.poll(() => requirements.calls.find((call) => call.method === 'POST' && call.path === '/topics/topic-reminder/comments')?.body?.body)
-    .toBe('Can @[Jamie Ortiz](stakeholder:stakeholder-jamie) confirm **reminders** by text? [https://odin.test/pricing](https://odin.test/pricing) ok\n\n- first');
+    .toBe('Can @[Jamie Ortiz](stakeholder:stakeholder-jamie) confirm **reminders** by text? [Pricing](https://odin.test/pricing) ok\n\n- first');
   const posted = page.locator('.rq-comment').filter({ hasText: 'confirm' });
+  await expect(posted.getByRole('link', { name: 'Pricing' })).toHaveAttribute('href', 'https://odin.test/pricing');
   await expect(posted.locator('.mention')).toHaveText('@Jamie Ortiz');
   await expect(posted.locator('.rq-comment-md strong')).toHaveText('reminders');
   await expect(posted.getByRole('listitem')).toHaveText('first');

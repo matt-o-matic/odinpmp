@@ -36,7 +36,7 @@ function allocation(resourceId, projectId, extra = {}) {
   return { allocationPercent: 50, billRate: null, endDate: dateIn(60), hoursPerWeek: 20, origin: 'manual', projectId, resourceId, role: '', scenario: 'baseline', startDate: dateIn(-30), status: 'active', ...extra };
 }
 
-async function createAccessFixture() {
+async function createAccessFixture({ accessRateLimiter } = {}) {
   const users = [
     { email: 'admin@acme.com', id: 'admin', name: 'Ada Admin', role: 'admin', tenantId: TENANT },
     { email: 'manager@acme.com', id: 'manager', name: 'Manny Manager', role: 'manager', tenantId: TENANT },
@@ -59,8 +59,11 @@ async function createAccessFixture() {
   }
   const caseyId = `resource:${casey.id}`;
 
+  const mailRepository = createInMemoryMailRepository();
   const projectRepository = createInMemoryProjectsRepository({
     authRepository,
+    frontendAppUrl: 'http://localhost:5173/app',
+    mailRepository,
     seed: {
       projectMemberships: { 'project-1': [{ id: 'member', role: 'member' }] },
       projects: [
@@ -94,7 +97,6 @@ async function createAccessFixture() {
   const assistantRepository = createInMemoryAssistantRepository();
   const requirementsRepository = createInMemoryRequirementsRepository({ assistantRepository });
   const accessRepository = createInMemoryAccessRepository();
-  const mailRepository = createInMemoryMailRepository();
   const workflowRepository = createInMemoryWorkflowRepository();
   const liveEventBus = createLiveEventBus();
   const clock = { offsetMs: 0 };
@@ -108,7 +110,7 @@ async function createAccessFixture() {
   }
 
   const app = createApp({
-    accessRateLimiter: createRequirementsPublicRateLimiter({ ip: { capacity: 10_000, refillPerSecond: 1_000 }, link: { capacity: 10_000, refillPerSecond: 1_000 } }),
+    accessRateLimiter: accessRateLimiter ?? createRequirementsPublicRateLimiter({ ip: { capacity: 10_000, refillPerSecond: 1_000 }, link: { capacity: 10_000, refillPerSecond: 1_000 } }),
     accessRepository,
     accessReviewCampaignSweepIntervalMs: 0,
     agentMonitorSweepIntervalMs: 0,
@@ -348,6 +350,21 @@ test('the board and list show the project\'s columns and the scope\'s work, by n
   for (const leak of ['@acme.com', '@vendor.example', '"member"', 'data-user-id', 'ticket-1', 'assigneeId":"member']) assert.ok(!text.includes(leak), leak);
 });
 
+test('task title lookups are limited per IP without using the last available comment', async () => {
+  const accessRateLimiter = createRequirementsPublicRateLimiter({ ip: { capacity: 5, refillPerSecond: 1 }, now: () => 0 });
+  const f = await createAccessFixture({ accessRateLimiter });
+  const link = f.guest(await f.grant(f.casey));
+  const text = 'http://localhost:5173/app/';
+  const lookup = () => link.post('/link-titles', { urls: [text], web: true });
+  const comment = () => link.post('/projects/project-1/tasks/task-casey/comments', { text });
+  assert.equal((await lookup()).status, 200);
+  const limited = await lookup();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.details.scope, 'ip');
+  assert.equal((await comment()).status, 201);
+  assert.equal((await comment()).status, 429);
+});
+
 test('on their own task they change status by control or drag, set remaining hours, comment, and log and delete time', async () => {
   const f = await createAccessFixture();
   const token = await f.grant(f.casey);
@@ -369,6 +386,9 @@ test('on their own task they change status by control or drag, set remaining hou
   assert.deepEqual([comment.body.comment.authorName, comment.body.comment.mine, comment.body.comment.html.trim()], ['Casey Contractor', true, '<p>Done with the <strong>layout</strong></p>']);
   const comments = await link.get('/projects/project-1/tasks/task-casey/comments');
   assert.deepEqual(comments.body.comments.map((entry) => [entry.authorName, entry.mine]), [['Casey Contractor', true]]);
+  const urls = ['http://localhost:5173/app/projects/project-1?file=private'];
+  assert.deepEqual((await link.post('/link-titles', { urls })).body.titles, [null]);
+  assert.equal((await f.guest('unknown').post('/link-titles', { urls })).status, 404);
 
   const logged = await link.post('/projects/project-1/tasks/task-casey/time', { hours: 2, note: 'Wired it up', remainingHours: 3, workDate: today });
   assert.equal(logged.status, 201, JSON.stringify(logged.body));
@@ -434,7 +454,8 @@ test('the server refuses edits outside their own work and fields, and projects w
   const otherProject = await patch('task-2', { expectedVersion: 1, status: 'In Progress' }, 'project-2');
   assert.deepEqual([otherProject.status, codeOf(otherProject)], [404, 'no_project_access']);
   assert.equal(codeOf(await link.get('/projects/project-2/tasks')), 'no_project_access');
-  assert.equal(codeOf(await link.post('/projects/project-1/tasks/task-dana/comments', { text: 'Hi' })), 'not_your_task');
+  // Everyone's work takes comments on any item shown (see the tags tests), never on a ticket.
+  assert.equal(codeOf(await link.post('/projects/project-1/tasks/ticket-1/comments', { text: 'Hi' })), 'task_not_found');
   assert.equal(codeOf(await link.post('/projects/project-1/tasks/task-dana/time', { hours: 1, workDate: today })), 'not_your_task');
   const theirs = await f.resourceFinanceRepository.createTimeEntry({ input: { billable: false, hours: 1, note: '', periodId: null, projectId: 'project-1', resourceId: f.dana.id, status: 'submitted', workDate: today, workItemId: 'task-dana' }, tenantId: TENANT });
   assert.equal((await link.del(`/projects/project-1/time/${theirs.id}?expectedVersion=1`)).status, 404);
@@ -614,4 +635,205 @@ test('remaining hours round-trip through the app\'s item editor, and a tree save
   assert.deepEqual([cleared.status, cleared.body.item.remainingHours], [200, null]);
   assert.equal((await set(cleared.body.item.version, -1)).status, 400);
   assert.equal((await set(cleared.body.item.version, 100001)).status, 400);
+});
+
+// Tags: people with a link are tagged where their link shows the
+// item, get a fresh link to it by email, and tag people from the link.
+
+const mentionSpan = (id, name) => `<p><span class="mention" data-mention-label="${name}" data-user-id="${id}">@${name}</span> please look</p>`;
+const mentionEmails = (f, email) => f.mailRepository.state.queue.filter((row) => row.recipientEmail === email && row.templateId === '0f8e1ca0-c732-11ef-b0f9-080027889936');
+const itemLinkToken = (row) => row.body.match(/\/access\/([A-Za-z0-9_-]+)\/projects\/project-1\?item=([A-Za-z0-9_-]+)/);
+
+test('tags: their work is taggable only on their own items, everyone\'s work on any item the link shows', async () => {
+  const f = await createAccessFixture();
+  await f.grant(f.casey, { scope: 'own' });
+  await f.grant(f.dana, { scope: 'all' });
+  const danaId = `resource:${f.dana.id}`;
+  const linkPeople = async (targetType, targetId) => {
+    const response = await f.projects('get', `/project-1/mentionables?targetType=${targetType}&targetId=${targetId}`, 'member');
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.users.filter((user) => user.id.startsWith('resource:')).map((user) => user.id);
+  };
+
+  assert.deepEqual(await linkPeople('task', 'task-casey'), [f.caseyId, danaId]);
+  assert.deepEqual(await linkPeople('story', 'story-onboarding'), [f.caseyId, danaId]);
+  assert.deepEqual(await linkPeople('task', 'task-member'), [danaId]);
+  assert.deepEqual(await linkPeople('story', 'story-checkout'), [danaId]);
+  // Everyone's work shows stories and tasks, and only the epics assigned to them.
+  assert.deepEqual(await linkPeople('epic', 'epic-1'), []);
+  assert.deepEqual(await linkPeople('ticket', 'ticket-1'), []);
+  // Without a target the picker lists the workspace's users only, as before.
+  const plain = await f.projects('get', '/project-1/mentionables', 'member');
+  assert.equal(plain.body.users.some((user) => user.id.startsWith('resource:')), false);
+
+  // Mentions by id (the MCP tools) take a link holder only where they can be tagged.
+  const byId = (targetId, mentions) => f.projects('post', '/project-1/comments', 'member', { comment: 'Please look', mentions, targetId, targetType: 'task' });
+  assert.equal((await byId('task-member', [f.caseyId])).status, 400);
+  assert.equal((await byId('task-casey', [f.caseyId])).status, 201);
+
+  // Turning the link off, or their access, takes them off the list.
+  await f.planning('post', `/resources/${f.casey.id}/access-link/revoke`, 'manager');
+  assert.deepEqual(await linkPeople('task', 'task-casey'), [danaId]);
+  await f.planning('put', `/projects/project-1/task-access/${f.dana.id}`, 'manager', { scope: 'off' });
+  assert.deepEqual(await linkPeople('task', 'task-member'), []);
+});
+
+test('tags: a tag emails the link holder a new token that opens the item, once per comment', async () => {
+  const f = await createAccessFixture();
+  await f.grant(f.casey, { scope: 'own' });
+  const before = f.accessRepository.state.tokens.length;
+
+  const posted = await f.projects('post', '/project-1/comments', 'manager', { comment: mentionSpan(f.caseyId, 'Casey Contractor'), targetId: 'task-casey', targetType: 'task' });
+  assert.equal(posted.status, 201, JSON.stringify(posted.body));
+  const [email] = mentionEmails(f, 'casey@vendor.example');
+  assert.ok(email, 'Casey is emailed');
+  assert.match(email.body, /Manny Manager/);
+  const [, token, itemId] = itemLinkToken(email);
+  assert.equal(itemId, 'task-casey');
+  assert.equal(f.accessRepository.state.tokens.length, before + 1);
+  assert.equal(f.accessRepository.state.tokens.at(-1).purpose, 'mention');
+  const board = await f.guest(token).get('/projects/project-1/tasks');
+  assert.equal(board.status, 200);
+  assert.ok(board.body.items.some((item) => item.id === 'task-casey'));
+
+  // An edit that keeps the tag sends nothing new.
+  const edited = await f.projects('put', `/project-1/comments/${posted.body.comment.id}`, 'manager', { comment: mentionSpan(f.caseyId, 'Casey Contractor').replace('please look', 'please look today') });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(mentionEmails(f, 'casey@vendor.example').length, 1);
+
+  // A span written by hand for an item their link doesn't show emails nobody.
+  await f.projects('post', '/project-1/comments', 'manager', { comment: mentionSpan(f.caseyId, 'Casey Contractor'), targetId: 'task-member', targetType: 'task' });
+  assert.equal(mentionEmails(f, 'casey@vendor.example').length, 1);
+
+  // Nor does a tag after the link is turned off; the old tokens stay off.
+  await f.planning('post', `/resources/${f.casey.id}/access-link/revoke`, 'manager');
+  await f.projects('post', '/project-1/comments', 'manager', { comment: mentionSpan(f.caseyId, 'Casey Contractor'), targetId: 'task-casey', targetType: 'task' });
+  assert.equal(mentionEmails(f, 'casey@vendor.example').length, 1);
+  assert.equal(codeOf(await f.guest(token).get()), 'link_revoked');
+});
+
+test('tags: from the link they tag project people and link holders who see the item, on items they may comment on', async () => {
+  const f = await createAccessFixture();
+  const caseyToken = await f.grant(f.casey, { scope: 'own' });
+  const danaToken = await f.grant(f.dana, { scope: 'all' });
+  const dana = f.guest(danaToken);
+
+  // Everyone's work: any item shown. People with access to the project and Casey, whose task it is.
+  const listed = await dana.get('/projects/project-1/tasks/task-casey/mentionables');
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(listed.body.people.map((person) => [person.name, person.detail]), [
+    ['Ada Admin', 'Team'], ['Casey Contractor', 'Task access'], ['Manny Manager', 'Team'], ['Mona Member', 'Team'],
+  ]);
+  assert.ok(listed.body.people.every((person) => /^person:[0-9a-f]{20}$/.test(person.ref)));
+  assert.doesNotMatch(JSON.stringify(listed.body), /resource:|@acme\.com|vendor\.example|"member"|"admin"/);
+  // On someone else's task Casey, with their own work only, isn't listed.
+  const onMember = await dana.get('/projects/project-1/tasks/task-member/mentionables');
+  assert.equal(onMember.body.people.some((person) => person.name === 'Casey Contractor'), false);
+
+  const ref = (name) => listed.body.people.find((person) => person.name === name).ref;
+  const text = `Thanks @[Mona Member](${ref('Mona Member')}) and @[Casey Contractor](${ref('Casey Contractor')}). Ask @[Ghost](person:0123456789abcdef0123) too.`;
+  const posted = await dana.post('/projects/project-1/tasks/task-casey/comments', { text });
+  assert.equal(posted.status, 201, JSON.stringify(posted.body));
+  // The link sees names; ids stay out. Someone it can't tag is plain text.
+  assert.match(posted.body.comment.html, /<span class="mention">@Mona Member<\/span>/);
+  assert.match(posted.body.comment.html, /@Ghost/);
+  assert.doesNotMatch(posted.body.comment.html, /data-user-id/);
+  const stored = (await f.projects('get', '/project-1/comments?targetId=task-casey&targetType=task', 'manager')).body.comments[0].comment;
+  assert.match(stored, /data-user-id="member"/);
+  assert.match(stored, new RegExp(`data-user-id="${f.caseyId}"`));
+
+  const [monaEmail] = mentionEmails(f, 'member@acme.com');
+  assert.ok(monaEmail, 'Mona is emailed');
+  assert.match(monaEmail.body, /Dana Vendor/);
+  assert.match(monaEmail.body, /\/projects\/project-1\?focus=task%3Atask-casey/);
+  const [caseyEmail] = mentionEmails(f, 'casey@vendor.example');
+  assert.equal(itemLinkToken(caseyEmail)[2], 'task-casey');
+
+  // Their work: comments and tags only on their own items.
+  const casey = f.guest(caseyToken);
+  assert.equal(codeOf(await casey.get('/projects/project-1/tasks/task-dana/mentionables')), 'not_your_task');
+  assert.equal(codeOf(await casey.post('/projects/project-1/tasks/task-dana/comments', { text: 'Hi' })), 'not_your_task');
+  const own = await casey.get('/projects/project-1/tasks/task-casey/mentionables');
+  assert.deepEqual(own.body.people.map((person) => person.name), ['Ada Admin', 'Dana Vendor', 'Manny Manager', 'Mona Member']);
+  // Everyone's work also comments on items that aren't theirs.
+  assert.equal((await dana.post('/projects/project-1/tasks/task-member/comments', { text: 'Looks good' })).status, 201);
+});
+
+// Resuming from /app: the sign-in page lists the links this browser
+// remembers that still work, and says which ones never will.
+test('resume: remembered tokens list each working link once, newest token first, and dead ones are forgotten', async () => {
+  const f = await createAccessFixture();
+  const older = await f.grant(f.casey);
+  const newer = (await f.planning('post', `/projects/project-1/task-access/${f.casey.id}/link`, 'manager', { delivery: 'manual' })).body.url.split('/access/')[1];
+  const dana = await f.grant(f.dana);
+  await f.planning('post', `/resources/${f.dana.id}/access-link/revoke`, 'manager');
+  const unknown = generateAccessToken();
+  const usedBefore = f.accessRepository.state.tokens.map((token) => token.lastUsedAt);
+
+  const resume = (tokens) => request(f.app).post('/api/public/access-resume').send({ tokens });
+  const checked = await resume([newer, older, dana, unknown]);
+  assert.equal(checked.status, 200, JSON.stringify(checked.body));
+  assert.deepEqual(checked.body.links, [{ expiresAt: null, person: 'Casey Contractor', projects: ['Launch'], token: newer, workspace: 'Acme' }]);
+  assert.deepEqual(checked.body.forget.sort(), [dana, unknown].sort());
+  // Checking is not a use of the link.
+  assert.deepEqual(f.accessRepository.state.tokens.map((token) => token.lastUsedAt), usedBefore);
+
+  assert.equal((await resume([])).status, 400);
+  assert.equal((await resume(Array.from({ length: 11 }, () => generateAccessToken()))).status, 400);
+});
+
+test('channels: a member tags a link holder into a channel; they join it as a guest, sign in with a code and read and reply there', async () => {
+  const f = await createAccessFixture();
+  await f.grant(f.casey, { scope: 'own' });
+  await f.grant(f.dana, { scope: 'all' });
+  const channels = await f.projects('get', '/project-1/channels', 'member');
+  assert.equal(channels.status, 200, JSON.stringify(channels.body));
+  const general = channels.body.channels.find((entry) => entry.isGeneral);
+  const C = `/project-1/channels/${general.id}`;
+  const linkRefs = async (as = 'member') => (await f.projects('get', `${C}/mentionables`, as)).body.people.filter((person) => person.ref.startsWith('resource:'));
+
+  // Everyone with task access on the project is offered, whatever their scope.
+  assert.deepEqual((await linkRefs()).map((person) => [person.ref, person.detail]), [
+    [`resource:${f.casey.id}`, 'Task access link · tag to add'],
+    [`resource:${f.dana.id}`, 'Task access link · tag to add'],
+  ]);
+
+  const posted = await f.projects('post', `${C}/posts`, 'member', { body: `Can you check the receipts, @[Casey Contractor](resource:${f.casey.id})?` });
+  assert.equal(posted.status, 201, JSON.stringify(posted.body));
+  assert.match(posted.body.post.body, /@\[Casey Contractor\]\(stakeholder:[A-Za-z0-9_-]+\)/);
+  const guests = await f.projects('get', `${C}/guests`, 'manager');
+  assert.deepEqual(guests.body.guests.map((guest) => guest.email), ['casey@vendor.example']);
+  const invitations = f.mailRepository.state.queue.filter((row) => row.recipientEmail === 'casey@vendor.example' && row.templateId === 'guest-invitation-v1');
+  assert.equal(invitations.length, 1);
+  assert.match(invitations[0].body, /Mona Member/);
+  // Now a guest of the channel, Casey is tagged as one; Dana is still offered.
+  assert.deepEqual((await linkRefs()).map((person) => person.ref), [`resource:${f.dana.id}`]);
+
+  // Casey signs in as a guest with an emailed code and reads and replies in the channel.
+  const code = await request(f.app).post('/api/guest/sign-in/code').send({ email: 'casey@vendor.example' });
+  assert.equal(code.status, 200, JSON.stringify(code.body));
+  const mail = [...f.mailRepository.state.queue].reverse().find((row) => row.recipientEmail === 'casey@vendor.example' && row.templateId === 'guest-sign-in-code-v1');
+  const signedIn = await request(f.app).post('/api/guest/sign-in').send({ code: /letter-spacing:6px[^>]*>(\d{6})</.exec(mail.body)[1], email: 'casey@vendor.example' });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+  const asCasey = (method, path, body) => {
+    const pending = request(f.app)[method](`/api/guest${path}`).set('Authorization', `Bearer ${signedIn.body.token}`);
+    return body === undefined ? pending : pending.send(body);
+  };
+  const read = await asCasey('get', `/channels/${general.id}/posts`);
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.ok(read.body.posts.some((post) => post.id === posted.body.post.id));
+  // A guest can't tag anyone in: the list offers no link holders, and a tag written by hand stays text.
+  assert.deepEqual((await asCasey('get', `/channels/${general.id}/mentionables`)).body.people.filter((person) => person.ref.startsWith('resource:')), []);
+  const reply = await asCasey('post', `/channels/${general.id}/posts`, { body: `On it. @[Dana Vendor](resource:${f.dana.id})`, parentId: posted.body.post.id });
+  assert.equal(reply.status, 201, JSON.stringify(reply.body));
+  assert.equal(reply.body.post.body, 'On it. @Dana Vendor');
+  assert.deepEqual((await f.projects('get', `${C}/guests`, 'manager')).body.guests.map((guest) => guest.email), ['casey@vendor.example']);
+
+  // Once Dana's link is turned off, a tag adds nobody.
+  await f.planning('post', `/resources/${f.dana.id}/access-link/revoke`, 'manager');
+  assert.deepEqual(await linkRefs(), []);
+  const late = await f.projects('post', `${C}/posts`, 'member', { body: `@[Dana Vendor](resource:${f.dana.id}) too` });
+  assert.equal(late.status, 201, JSON.stringify(late.body));
+  assert.equal(late.body.post.body, '@Dana Vendor too');
+  assert.deepEqual((await f.projects('get', `${C}/guests`, 'manager')).body.guests.map((guest) => guest.email), ['casey@vendor.example']);
 });

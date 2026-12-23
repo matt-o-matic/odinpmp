@@ -202,8 +202,9 @@ export function registerClarificationTools({ api, dryRun, id, mutate, page, page
   }
 
   /** The assignment list a save would write, what changes, and who the save would email. */
-  async function planAssignment({ alsoInvolve, clarificationId, owner, projectId, required }) {
-    const [topic, people] = await Promise.all([readClarification(projectId, clarificationId), readStakeholders(projectId)]);
+  // `stakeholders` reuses one readStakeholders for a batch of plans.
+  async function planAssignment({ alsoInvolve, clarificationId, owner, projectId, required }, stakeholders = null) {
+    const [topic, people] = await Promise.all([readClarification(projectId, clarificationId), stakeholders ?? readStakeholders(projectId)]);
     const assignments = topic.assignments ?? [];
     const current = splitAssignments(assignments);
     const nextOwner = owner === undefined ? current.owner : owner;
@@ -268,6 +269,9 @@ export function registerClarificationTools({ api, dryRun, id, mutate, page, page
     required: z.array(person).max(19).optional().describe('People whose answer is required: their answer settles a point unless the owner disputes it. Replaces the current list. Omit to keep it; [] removes them all. The owner is never also listed here.'),
     alsoInvolve: z.array(person).max(19).optional().describe('Everyone else to involve for input, replacing the current list. Omit to keep it; [] removes them all. The owner and required people are never also listed here.'),
   };
+  // The assistant asks first only when a save emails someone: a stakeholder going into an
+  // invitation digest (confirmInvitationEmails). Assigning project members sends nothing.
+  const invitesSomeone = (args) => (args?.confirmInvitationEmails?.length ?? 0) > 0;
   const requireChange = (args) => {
     if (args.owner === undefined && args.required === undefined && args.alsoInvolve === undefined) throw new OdinApiError(400, 'invalid_assignment', 'Provide owner, required, alsoInvolve, or a combination.');
   };
@@ -346,7 +350,7 @@ export function registerClarificationTools({ api, dryRun, id, mutate, page, page
     'confirmInvitationEmails must list exactly the stakeholder ids from odin_preview_clarification_assignment (empty when nobody new is invited); otherwise nothing is saved',
     'and the error details list the recipients. Odin re-checks the recipients as it saves and schedules only confirmed ones, so a change in between returns 409 without saving.',
     'Needs member access. Apart from that check there is no version precondition: concurrent edits that email nobody new are last-writer-wins.',
-    'Unchanged assignments are not saved again.',
+    'Unchanged assignments are not saved again. For more than one clarification, use odin_assign_clarifications, which the user approves once.',
   ].join(' '), z.object({
     ...assignmentShape,
     confirmInvitationEmails: z.array(id).max(20).default([]).describe('Stakeholder ids this save may invite (add to their digest), exactly as returned by odin_preview_clarification_assignment.'),
@@ -380,7 +384,117 @@ export function registerClarificationTools({ api, dryRun, id, mutate, page, page
         409: ['invitation_confirmation_required', 'The clarification changed before the save, so the stakeholders it would invite no longer match confirmInvitationEmails. Nothing was saved or scheduled. Preview again and confirm the new recipients.'],
       });
     }
-  }, { write: true, destructive: true, confirm: true });
+  }, { write: true, destructive: true, confirm: invitesSomeone });
+
+  // Several clarifications at once (odin_preview_clarification_assignments, then
+  // odin_assign_clarifications): one approval covers them all, in the assistant and in MCP clients
+  // that ask before each write. The rules are odin_assign_clarification's, per clarification.
+  const MAX_BATCH = 25;
+  const batchEntry = z.object({
+    clarificationId: id,
+    owner: assignmentShape.owner,
+    required: assignmentShape.required,
+    alsoInvolve: assignmentShape.alsoInvolve,
+  }).strict();
+  const batchShape = {
+    projectId: id,
+    assignments: z.array(batchEntry).min(1).max(MAX_BATCH).describe(`Up to ${MAX_BATCH} clarifications, each once, with the people to set on it.`),
+  };
+
+  async function planBatch({ assignments, projectId }) {
+    const ids = assignments.map((entry) => entry.clarificationId);
+    if (new Set(ids).size !== ids.length) throw new OdinApiError(400, 'invalid_assignment', 'Each clarification can appear once in assignments.');
+    assignments.forEach(requireChange);
+    const stakeholders = await readStakeholders(projectId);
+    const plans = await Promise.all(assignments.map(async (entry) => ({ entry, plan: await planAssignment({ ...entry, projectId }, stakeholders) })));
+    const recipients = new Map();
+    for (const { plan } of plans) for (const recipient of plan.invitationEmails) if (!recipients.has(recipient.stakeholderId)) recipients.set(recipient.stakeholderId, recipient);
+    return { plans, recipients: [...recipients.values()], quietMinutes: stakeholders.quietMinutes };
+  }
+
+  const batchRow = ({ entry, plan }) => ({
+    clarificationId: entry.clarificationId,
+    title: plan.topic?.prompt ?? '',
+    changed: plan.changed,
+    changes: plan.changes,
+    invitationEmails: plan.invitationEmails.map((recipient) => recipient.stakeholderId),
+    problems: plan.problems,
+  });
+
+  tool('odin_preview_clarification_assignments', [
+    'Preview assigning people on several Requirements clarifications at once, without saving: for each, what changes and any problems, plus confirmInvitationEmails,',
+    'every stakeholder the save would put into an invitation digest (each gets one digest per project). Then call odin_assign_clarifications with the same assignments',
+    'and that confirmInvitationEmails, so the user approves the whole batch once. Use this instead of odin_preview_clarification_assignment for more than one clarification. Write permission is not checked here.',
+  ].join(' '), z.object(batchShape).strict(), async (args) => {
+    const { plans, quietMinutes, recipients } = await planBatch(args);
+    const problems = plans.flatMap(({ entry, plan }) => plan.problems.map((problem) => ({ clarificationId: entry.clarificationId, ...problem })));
+    const changed = plans.filter(({ plan }) => plan.changed).length;
+    return {
+      ok: true,
+      preview: true,
+      writePermissionChecked: false,
+      clarifications: plans.map(batchRow),
+      changedCount: changed,
+      invitationEmails: recipients,
+      confirmInvitationEmails: recipients.map((recipient) => recipient.stakeholderId),
+      delivery: { mode: 'digest', quietMinutes, note: digestNote(quietMinutes) },
+      problems,
+      nextStep: problems.length ? 'Fix the problems before assigning.'
+        : !changed ? 'Nothing would change.'
+          : 'To save, call odin_assign_clarifications with the same assignments and confirmInvitationEmails set to these ids.',
+    };
+  });
+
+  tool('odin_assign_clarifications', [
+    'Assign people on several Requirements clarifications in one call (up to 25): each entry sets that clarification\'s owner, required and also-involved people as odin_assign_clarification does,',
+    'and omitted fields keep their value. Preview first with odin_preview_clarification_assignments; confirmInvitationEmails must list exactly the stakeholder ids it returned',
+    '(empty when nobody new is invited), or nothing is saved. Nothing is saved if any entry has a problem. Clarifications are then saved one by one: results says which saved,',
+    'and a failure stops the rest, which stay unsaved. Newly assigned stakeholders go into their invitation digests (one email per stakeholder per project after the quiet period).',
+    'Use this, not repeated odin_assign_clarification calls, whenever more than one clarification changes, so the user approves once. Needs member access.',
+  ].join(' '), z.object({
+    ...batchShape,
+    confirmInvitationEmails: z.array(id).max(200).default([]).describe('Every stakeholder id odin_preview_clarification_assignments returned, exactly.'),
+    dryRun,
+  }).strict(), async (args) => {
+    if (args.dryRun) {
+      return schemaOnly({ method: 'PATCH', path: `${topicPath(args.projectId, '{clarificationId}')}`, change: { assignments: args.assignments, confirmInvitationEmails: args.confirmInvitationEmails }, note: `Saves up to ${args.assignments.length} clarifications, each built from its current people when applied.` });
+    }
+    const { plans, quietMinutes, recipients } = await planBatch(args);
+    const problems = plans.flatMap(({ entry, plan }) => plan.problems.map((problem) => ({ clarificationId: entry.clarificationId, ...problem })));
+    if (problems.length) throw new OdinApiError(400, 'invalid_assignment', 'Some people cannot be assigned. Nothing was saved.', { details: { problems } });
+    const expected = recipients.map((recipient) => recipient.stakeholderId);
+    const confirmed = new Set(args.confirmInvitationEmails);
+    if (expected.length !== confirmed.size || expected.some((stakeholderId) => !confirmed.has(stakeholderId))) {
+      throw new OdinApiError(409, 'invitation_confirmation_required', expected.length
+        ? 'This batch invites the stakeholders in details.invitationEmails (by email, in their digest). Nothing was saved. Pass exactly their ids as confirmInvitationEmails to save.'
+        : 'This batch invites nobody new. Nothing was saved. Pass an empty confirmInvitationEmails list.', { details: { confirmInvitationEmails: expected, invitationEmails: recipients } });
+    }
+    const results = [];
+    for (const { entry, plan } of plans) {
+      if (!plan.changed) { results.push({ clarificationId: entry.clarificationId, ok: true, changed: false }); continue; }
+      try {
+        const { topic } = await api.request('PATCH', topicPath(args.projectId, entry.clarificationId), {
+          body: { assignments: plan.next, expectedInvitationRecipients: plan.invitationEmails.map((recipient) => recipient.stakeholderId) },
+        });
+        results.push({ clarificationId: entry.clarificationId, ok: true, changed: true, clarification: presentClarification(topic), changes: plan.changes });
+      } catch (error) {
+        const code = error instanceof OdinApiError && error.status === 409 ? 'invitation_confirmation_required' : error?.code ?? 'save_failed';
+        results.push({ clarificationId: entry.clarificationId, ok: false, error: { code, message: error?.status === 409 ? 'This clarification changed before the save. Preview it again.' : error?.message ?? 'Odin could not save this clarification.' }, outcomeUnknown: Boolean(error?.outcomeUnknown) });
+        break;
+      }
+    }
+    const saved = results.filter((entry) => entry.ok && entry.changed).length;
+    const notRun = plans.length - results.length;
+    return {
+      ok: results.every((entry) => entry.ok) && notRun === 0,
+      saved,
+      unchanged: results.filter((entry) => entry.ok && !entry.changed).length,
+      notSaved: notRun + results.filter((entry) => !entry.ok).length,
+      results,
+      invitationEmails: recipients,
+      delivery: { mode: 'digest', quietMinutes, note: digestNote(quietMinutes) },
+    };
+  }, { write: true, destructive: true, confirm: invitesSomeone, purpose: 'Assign owners and people on several clarifications at once, with one approval.' });
 
   tool('odin_list_stakeholders', [
     'List the project\'s stakeholder contacts (id, name, email, roleTitle) and the clarifications each is assigned to, as owner, required or alsoInvolve,',

@@ -1,8 +1,10 @@
 import { createSharedEventStreams } from '../projects/shared-project-events.js';
 import { getSignalWorkingMode, normalizeWorkingMode } from './activity-tracker.js';
 import { resolveApiBaseUrl } from './base-url.js';
+import { passwordResetMethods } from './password-reset-api.js';
 import { workspaceAccessMethods } from './workspace-access-api.js';
 import { chatEndpoints } from './chat-endpoints.js';
+import { labelWebLinks } from '../rich-content/message-links.js';
 
 export const BROWSER_SESSION_MARKER = 'cookie-session';
 const CSRF_COOKIE_NAME = 'odin_csrf';
@@ -189,6 +191,7 @@ export function createApiClient({
   async function rawRequest(path, { body, keepalive = false, method = 'GET', signal, skipAuthRedirect = false, timeoutMs, token } = {}, allowRetry = true) {
     const requestSignal = createRequestSignal({ signal, timeoutMs });
     let response;
+    let data;
 
     try {
       response = await fetch(new URL(path.replace(/^\//, ''), normalizedBaseUrl), {
@@ -198,6 +201,11 @@ export function createApiClient({
         body: body ? JSON.stringify(body) : undefined,
         ...(keepalive ? { keepalive: true } : {}),
         signal: requestSignal.signal,
+      });
+      // Receiving the headers does not mean the response body has arrived.
+      data = await response.json().catch((error) => {
+        if (requestSignal.signal?.aborted) throw error;
+        return {};
       });
     } catch (error) {
       if (requestSignal.didTimeout()) {
@@ -209,8 +217,6 @@ export function createApiClient({
     } finally {
       requestSignal.cleanup();
     }
-
-    const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
       if (
@@ -599,9 +605,16 @@ export function createApiClient({
     const streamRequest = (path, options = {}) => trackActivity(scope, options, 'passive', (tracked) => rawStreamRequest(path, tracked));
     const uploadRequest = (path, options = {}) => trackActivity(scope, options, null, (tracked) => rawUploadRequest(path, tracked));
 
+    const message = (payload, options, limit) => labelWebLinks(payload,
+      (urls, timeoutMs) => client.resolveLinkTitles(urls, { ...options, timeoutMs, web: true }), normalizedBaseUrl, limit);
     const client = {
       // Odin Chat (chat-endpoints.js).
-      ...chatEndpoints({ request, segment: pathSegment, subscribe }),
+      ...chatEndpoints({ message, request, segment: pathSegment, subscribe }),
+      async resolveLinkTitles(urls, { accessToken, portalToken, timeoutMs = 5000, token, web = false } = {}) {
+        const path = portalToken ? requirementsPortalPath(portalToken, '/link-titles')
+          : accessToken ? accessLinkPath(accessToken, '/link-titles') : '/api/chat/link-titles';
+        return (await request(path, { body: { urls, web }, method: 'POST', skipAuthRedirect: true, timeoutMs, token })).data;
+      },
       baseUrl: normalizedBaseUrl.replace(/\/$/, ''),
       clientId,
       setSessionRefreshHandler(handler) {
@@ -724,6 +737,7 @@ export function createApiClient({
         return result.data;
       },
       ...workspaceAccessMethods(request),
+      ...passwordResetMethods(request),
       async updateTenantUsers(payload, token) {
         const result = await request('/api/tenants/users', {
           body: payload,
@@ -1047,6 +1061,10 @@ export function createApiClient({
         return (await request(`/api/public/ticket-intake/${pathSegment(intakeToken)}`, { body: payload, method: 'POST' })).data;
       },
       // Task access pages (/access/:token). The link token is the only credential.
+      // The links this browser remembers that still work, for the sign-in page.
+      async resumeAccessLinks(tokens) {
+        return (await request('/api/public/access-resume', { body: { tokens }, method: 'POST' })).data;
+      },
       async getAccessHub(accessToken) {
         return (await request(accessLinkPath(accessToken))).data;
       },
@@ -1065,8 +1083,11 @@ export function createApiClient({
       async listAccessTaskComments(accessToken, projectId, taskId) {
         return (await request(accessLinkPath(accessToken, `/projects/${pathSegment(projectId)}/tasks/${pathSegment(taskId)}/comments`))).data;
       },
+      async listAccessTaskMentionables(accessToken, projectId, taskId) {
+        return (await request(accessLinkPath(accessToken, `/projects/${pathSegment(projectId)}/tasks/${pathSegment(taskId)}/mentionables`))).data;
+      },
       async addAccessTaskComment(accessToken, projectId, taskId, payload) {
-        return (await request(accessLinkPath(accessToken, `/projects/${pathSegment(projectId)}/tasks/${pathSegment(taskId)}/comments`), { body: payload, method: 'POST' })).data;
+        return (await request(accessLinkPath(accessToken, `/projects/${pathSegment(projectId)}/tasks/${pathSegment(taskId)}/comments`), { body: await message(payload, { accessToken }, 5000), method: 'POST' })).data;
       },
       async listAccessTaskTime(accessToken, projectId, taskId) {
         return (await request(accessLinkPath(accessToken, `/projects/${pathSegment(projectId)}/tasks/${pathSegment(taskId)}/time`))).data;
@@ -1629,11 +1650,17 @@ export function createApiClient({
 
         return result.data;
       },
-      async getMentionables(projectId, query, token) {
+      // With an epic, story or task as `target`, the list also has the people with a task access
+      // link who can be tagged there.
+      async getMentionables(projectId, query, token, target = null) {
         const search = new URLSearchParams();
 
         if (query) {
           search.set('query', query);
+        }
+        if (target?.targetId && target?.targetType) {
+          search.set('targetType', target.targetType);
+          search.set('targetId', target.targetId);
         }
 
         const result = await request(`/api/projects/${projectId}/mentionables?${search.toString()}`, {
@@ -1655,7 +1682,7 @@ export function createApiClient({
       },
       async addComment(projectId, payload, token) {
         const result = await request(`/api/projects/${projectId}/comments`, {
-          body: payload,
+          body: await message(payload, { token }, 50_000),
           method: 'POST',
           token,
         });
@@ -1664,7 +1691,7 @@ export function createApiClient({
       },
       async updateComment(projectId, commentId, payload, token) {
         const result = await request(`/api/projects/${projectId}/comments/${commentId}`, {
-          body: payload,
+          body: await message(payload, { token }, 50_000),
           method: 'PUT',
           token,
         });
@@ -1743,9 +1770,10 @@ export function createApiClient({
       async cancelFileUpload(projectId, uploadId, token) {
         return (await request(`/api/projects/${projectId}/uploads/${pathSegment(uploadId)}`, { method: 'DELETE', token })).data;
       },
-      async getFileDownloadUrl(projectId, fileId, { inline = false, version = null } = {}, token) {
+      async getFileDownloadUrl(projectId, fileId, { inline = false, office = false, version = null } = {}, token) {
         const search = new URLSearchParams();
-        if (inline) search.set('disposition', 'inline');
+        if (office) search.set('disposition', 'office');
+        else if (inline) search.set('disposition', 'inline');
         if (version) search.set('version', String(version));
         const query = search.toString();
         return (await request(`/api/projects/${projectId}/files/${pathSegment(fileId)}/download-url${query ? `?${query}` : ''}`, { token })).data;
@@ -1825,7 +1853,7 @@ export function createApiClient({
         return (await request(`/api/projects/${pathSegment(projectId)}/channels/${pathSegment(channelId)}/posts${query ? `?${query}` : ''}`, { token })).data;
       },
       async createChannelPost(projectId, channelId, payload, token) {
-        return (await request(`/api/projects/${pathSegment(projectId)}/channels/${pathSegment(channelId)}/posts`, { body: payload, method: 'POST', token })).data;
+        return (await request(`/api/projects/${pathSegment(projectId)}/channels/${pathSegment(channelId)}/posts`, { body: await message(payload, { token }), method: 'POST', token })).data;
       },
       // "Is typing" in a channel's box, or a thread's with parentId: { parentId?, typing }.
       async sendChannelTyping(projectId, channelId, payload, token) {
@@ -1833,7 +1861,7 @@ export function createApiClient({
       },
       // A channel post or a file comment.
       async updatePost(projectId, postId, payload, token) {
-        return (await request(`/api/projects/${pathSegment(projectId)}/posts/${pathSegment(postId)}`, { body: payload, method: 'PATCH', token })).data;
+        return (await request(`/api/projects/${pathSegment(projectId)}/posts/${pathSegment(postId)}`, { body: await message(payload, { token }), method: 'PATCH', token })).data;
       },
       async deletePost(projectId, postId, token) {
         return (await request(`/api/projects/${pathSegment(projectId)}/posts/${pathSegment(postId)}`, { method: 'DELETE', token })).data;
@@ -1884,7 +1912,7 @@ export function createApiClient({
         return (await request(`/api/projects/${pathSegment(projectId)}/files/${pathSegment(fileId)}/comments`, { token })).data;
       },
       async createFileComment(projectId, fileId, payload, token) {
-        return (await request(`/api/projects/${pathSegment(projectId)}/files/${pathSegment(fileId)}/comments`, { body: payload, method: 'POST', token })).data;
+        return (await request(`/api/projects/${pathSegment(projectId)}/files/${pathSegment(fileId)}/comments`, { body: await message(payload, { token }), method: 'POST', token })).data;
       },
       async listFileMentionables(projectId, fileId, token) {
         return (await request(`/api/projects/${pathSegment(projectId)}/files/${pathSegment(fileId)}/mentionables`, { token })).data;
@@ -2022,6 +2050,10 @@ export function createApiClient({
       async deleteAssistantChat(chatId, token) {
         return (await request(`/api/assistant/chats/${pathSegment(chatId)}`, { method: 'DELETE', token })).data;
       },
+      // A file for the assistant chat, kept 72 hours (backend chat-uploads.js).
+      async uploadAssistantFile(payload, token) {
+        return (await request('/api/assistant/uploads', { body: payload, method: 'POST', token })).data;
+      },
       async sendAssistantMessage(chatId, payload, token) {
         return (await request(`/api/assistant/chats/${pathSegment(chatId)}/messages`, { body: payload, method: 'POST', token })).data;
       },
@@ -2120,10 +2152,10 @@ export function createApiClient({
         return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/mentionables`), { token })).data;
       },
       async commentRequirementsTopic(projectId, topicId, payload, token) {
-        return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/comments`), { body: payload, method: 'POST', token })).data;
+        return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/comments`), { body: await message(payload, { token }), method: 'POST', token })).data;
       },
       async updateRequirementsTopicComment(projectId, topicId, commentId, payload, token) {
-        return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { body: payload, method: 'PATCH', token })).data;
+        return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { body: await message(payload, { token }), method: 'PATCH', token })).data;
       },
       async deleteRequirementsTopicComment(projectId, topicId, commentId, token) {
         return (await request(requirementsPath(projectId, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { method: 'DELETE', token })).data;
@@ -2286,10 +2318,10 @@ export function createApiClient({
         return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/mentionables`))).data;
       },
       async commentRequirementsPortalTopic(portalToken, topicId, payload) {
-        return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/comments`), { body: payload, method: 'POST' })).data;
+        return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/comments`), { body: await message(payload, { portalToken }), method: 'POST' })).data;
       },
       async updateRequirementsPortalComment(portalToken, topicId, commentId, payload) {
-        return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { body: payload, method: 'PATCH' })).data;
+        return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { body: await message(payload, { portalToken }), method: 'PATCH' })).data;
       },
       async deleteRequirementsPortalComment(portalToken, topicId, commentId) {
         return (await request(requirementsPortalPath(portalToken, `/topics/${pathSegment(topicId)}/comments/${pathSegment(commentId)}`), { method: 'DELETE' })).data;
@@ -2300,6 +2332,10 @@ export function createApiClient({
       // Shared documents and signature requests in the portal.
       async getRequirementsPortalDocuments(portalToken) {
         return (await request(requirementsPortalPath(portalToken, '/documents'))).data;
+      },
+      async getRequirementsPortalDocumentLink(portalToken, fileId, { office = false, preview = false } = {}) {
+        const path = requirementsPortalPath(portalToken, `/documents/${pathSegment(fileId)}/${preview ? 'preview' : 'download'}-url${office ? '?disposition=office' : ''}`);
+        return (await request(path, { skipAuthRedirect: true })).data;
       },
       async getRequirementsPortalDocumentContent(portalToken, fileId, { download = false } = {}) {
         return binaryRequest(requirementsPortalPath(portalToken, `/documents/${pathSegment(fileId)}/content${download ? '?download=1' : ''}`));
@@ -2370,10 +2406,10 @@ export function createApiClient({
         return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/mentionables`), { token: reviewToken(scope, token) })).data;
       },
       async commentRequirementsReviewAnnotation(scope, annotationId, payload, token) {
-        return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/comments`), { body: payload, method: 'POST', token: reviewToken(scope, token) })).data;
+        return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/comments`), { body: await message(payload, { portalToken: scope.portalToken, token: reviewToken(scope, token) }, 10_000), method: 'POST', token: reviewToken(scope, token) })).data;
       },
       async updateRequirementsReviewAnnotationComment(scope, annotationId, commentId, payload, token) {
-        return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/comments/${pathSegment(commentId)}`), { body: payload, method: 'PATCH', token: reviewToken(scope, token) })).data;
+        return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/comments/${pathSegment(commentId)}`), { body: await message(payload, { portalToken: scope.portalToken, token: reviewToken(scope, token) }, 10_000), method: 'PATCH', token: reviewToken(scope, token) })).data;
       },
       async deleteRequirementsReviewAnnotationComment(scope, annotationId, commentId, token) {
         return (await request(requirementsReviewPath(scope, `/annotations/${pathSegment(annotationId)}/comments/${pathSegment(commentId)}`), { method: 'DELETE', token: reviewToken(scope, token) })).data;

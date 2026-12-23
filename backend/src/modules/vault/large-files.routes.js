@@ -6,7 +6,7 @@ import { HttpError } from '../../lib/errors/http-error.js';
 import { receiveUploadPart, resolveDownloadToken } from './large-files.service.js';
 
 // The signed backend URLs that move file bytes when storage is local disk (development and
-// tests). With S3 the browser talks to S3 and these are never handed out. The token in the path
+// tests) or Office needs a filename and HEAD support. The token in the path
 // is the whole authorization: it names one upload part or one object, and expires (an hour for a
 // part, 5 minutes for a download). Bytes are streamed both ways, never held whole.
 //
@@ -69,9 +69,13 @@ export function createFileTransferRouter(deps) {
     }
   });
 
-  router.get('/api/file-transfers/files/:token', async (request, response, next) => {
+  router.get(['/api/file-transfers/files/:token', '/api/file-transfers/files/:token/:officeName'], async (request, response, next) => {
     try {
       const target = resolveDownloadToken(large, request.params.token);
+      if (request.params.officeName !== target.officeName) throw new HttpError(404, 'File not found.');
+      if (target.officeName) {
+        target.disposition = `attachment; filename="${target.officeName}"`;
+      }
       const stat = await deps.fileStorage?.stat?.(target.storageKey);
       if (!stat) throw new HttpError(404, 'File not found.');
       const range = parseByteRange(request.headers.range, stat.size);
@@ -89,7 +93,6 @@ export function createFileTransferRouter(deps) {
         response.status(416).end();
         return;
       }
-      const { stream } = await deps.fileStorage.createReadStream(target.storageKey, range ?? {});
       if (range) {
         response.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${stat.size}`);
         response.setHeader('Content-Length', String(range.end - range.start + 1));
@@ -99,10 +102,10 @@ export function createFileTransferRouter(deps) {
         response.status(200);
       }
       if (request.method === 'HEAD') {
-        stream.destroy?.();
         response.end();
         return;
       }
+      const { stream } = await deps.fileStorage.createReadStream(target.storageKey, range ?? {});
       await pipeline(stream, response);
     } catch (error) {
       if (response.headersSent) response.destroy(error);

@@ -4,6 +4,7 @@ import { requireDecisionRights } from '../../lib/auth/decision-rights.js';
 import { PROJECT_CAPABILITIES } from '../../lib/auth/project-capabilities.js';
 import { HttpError } from '../../lib/errors/http-error.js';
 import { assertFileScanClean } from '../../lib/files/file-scan-status.js';
+import { extensionOf, previewFormatOf } from '../../lib/files/file-preview.js';
 import { supportsLargeFiles } from '../../lib/files/file-storage.js';
 import { buildOperationLogContext, logBackendError } from '../../lib/logging/backend-logger.js';
 import { assertEditingConfirmed, resolveUploadFolder } from '../channels/channel-library.js';
@@ -414,11 +415,16 @@ export async function abortExpiredUploads(deps, { limit = 50, now = nowOf(deps) 
  * A URL that gets one stored object for 5 minutes, sent with this disposition and type: signed by
  * S3, or a signed backend URL with local storage. The caller has checked the reader's rights.
  */
-export async function signObjectUrl(deps, { contentDisposition, contentType, storageKey }) {
+export async function signObjectUrl(deps, { contentDisposition, contentType, storageKey, officeName = null }) {
   const storage = deps.fileStorage;
   const expiresAt = new Date(nowOf(deps).getTime() + DOWNLOAD_URL_SECONDS * 1000);
   let url;
-  if (typeof storage?.presignDownload === 'function') {
+  if (officeName && storage?.createReadStream && storage.stat) {
+    // Office can issue HEAD and range requests. A storage URL signed for GET
+    // alone cannot serve both. Bind the filename to the signed object as well.
+    const token = transferSigner(deps).sign({ exp: expiresAt.getTime(), kind: 'file', officeName, storageKey });
+    url = transferUrl(deps, `/api/file-transfers/files/${token}/${officeName}`);
+  } else if (typeof storage?.presignDownload === 'function') {
     url = await storage.presignDownload(storageKey, { contentDisposition, contentType, expiresIn: DOWNLOAD_URL_SECONDS });
   } else if (typeof storage?.createReadStream === 'function') {
     url = transferUrl(deps, `/api/file-transfers/files/${transferSigner(deps).sign({ contentType, disposition: contentDisposition, exp: expiresAt.getTime(), kind: 'file', storageKey })}`);
@@ -440,13 +446,18 @@ export async function getDownloadUrlForUser(deps, user, projectId, fileId, optio
 }
 
 /** The signed download for a file the caller may read, as checked by them. */
-export async function getDownloadUrl(deps, { fileId, tenantId }, { inline = false, version = null } = {}) {
+export async function getDownloadUrl(deps, { fileId, tenantId }, { inline = false, office = false, version = null } = {}) {
   const described = await deps.projectRepository.describeFileVersion({ fileId, tenantId, version });
   if (!described) throw new HttpError(404, 'File version not found.');
   assertFileScanClean(described.scanStatus);
+  const extension = extensionOf(described.fileName);
+  if (office && (previewFormatOf(described).kind !== 'office' || !/^(?:docx?|xlsx?|pptx?)$/.test(extension))) {
+    throw new HttpError(400, 'This file cannot open in Office.');
+  }
   const { expiresAt, url } = await signObjectUrl(deps, {
     contentDisposition: downloadDisposition(described.fileName, { contentType: described.contentType, inline }),
     contentType: described.contentType,
+    officeName: office ? `Document.${extension}` : null,
     storageKey: described.storageKey,
   });
   return {

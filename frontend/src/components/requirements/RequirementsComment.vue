@@ -75,7 +75,7 @@ watch(editing, async (open) => {
       </div>
 
       <p v-if="removed" class="rq-comment__body">Comment removed.</p>
-      <RequirementsCommentBody v-else class="rq-comment__body" :body="comment.body" />
+      <RequirementsCommentBody v-else class="rq-comment__body" :body="comment.body" :generated="fromOdin" />
 
       <div v-if="(showVotes || canComment) && !removed && !editing" class="rq-comment__actions">
         <template v-if="showVotes">

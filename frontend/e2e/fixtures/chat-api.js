@@ -50,7 +50,7 @@ export async function installChatApi(page, { userId = 'user-synthetic', world })
     };
   };
   const presentPost = (post) => ({
-    attachments: [], author: { id: post.authorId, name: NAMES[post.authorId], type: 'user' }, body: post.deletedAt ? '' : post.body,
+    attachments: post.deletedAt ? [] : post.attachments ?? [], author: { id: post.authorId, name: NAMES[post.authorId], type: 'user' }, body: post.deletedAt ? '' : post.body,
     canDelete: post.authorId === userId && !post.deletedAt, canEdit: post.authorId === userId && !post.deletedAt, canReply: !post.parentId && !post.deletedAt,
     createdAt: post.createdAt, deleted: Boolean(post.deletedAt), editedAt: null, fileVersion: null, id: post.id, isMine: post.authorId === userId, parentId: post.parentId,
     replies: world.posts.filter((reply) => reply.parentId === post.id).map(presentPost), targetId: post.targetId, targetType: 'dm',

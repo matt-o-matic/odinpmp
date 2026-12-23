@@ -65,6 +65,8 @@ test('a toggle shows at once, and reactions land on the post or reply they belon
 test('a quote is one line of plain text, tags as @Name, cut at a word', () => {
   assert.equal(quoteText('Add the **budget** review to @[Olu Other](user:u-1)\n\n> and _risks_'), 'Add the budget review to @Olu Other and risks');
   assert.equal(quoteText('See [the plan](https://x.test/p) and `npm test`'), 'See the plan and npm test');
+  assert.equal(quoteText('[Design &#38; delivery &#64;Odin](<https://x.test/>)'), 'Design & delivery @Odin');
+  assert.equal(quoteText('Write `&#64;` beside [Design &#38; delivery](<https://x.test/>)'), 'Write &#64; beside Design & delivery');
   assert.equal(quoteText('```js\nconst a = 1;\n```\nDone'), '[code] Done');
   const long = quoteText('word '.repeat(40), 30);
   assert.ok(long.endsWith('…') && long.length <= 31 && !long.includes('wo…'));

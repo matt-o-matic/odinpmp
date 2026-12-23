@@ -15,6 +15,18 @@ const { commentHtmlToMarkdown, commentPlainText, hasMarkdownTable, renderComment
 const NL = String.fromCharCode(10);
 const lines = (...parts) => parts.join(NL);
 
+test('a pasted IPv6 URL survives editing, punctuation and a custom label', () => {
+  const url = 'https://[2606:4700::1234]/guide?week=3#dates';
+  const source = commentHtmlToMarkdown('<p>See ' + url + '.</p>');
+  assert.equal(source, 'See ' + url + '.');
+  assert.ok(renderCommentHtml(source).includes('href="' + url + '"'));
+  const labeled = renderCommentHtml('[Network guide](<' + url + '>)');
+  assert.ok(labeled.includes('href="' + url + '"'));
+  assert.ok(labeled.includes('>Network guide</a>'));
+  assert.doesNotMatch(renderCommentHtml('https://[::::]/'), /<a /);
+  assert.doesNotMatch(renderCommentHtml('`' + url + '`'), /<a /);
+});
+
 test('comment Markdown renders every tool and keeps line breaks', () => {
   const html = renderCommentHtml(lines(
     '## Pricing',
@@ -118,5 +130,17 @@ test('the @Odin tag in a channel post renders as its own kind of mention and sav
   const html = renderCommentHtml(source);
   assert.ok(html.includes('data-mention-kind="odin"'));
   assert.ok(html.includes('data-mention-ref="odin:odin"'));
+  assert.equal(commentHtmlToMarkdown(html), source);
+});
+
+test('saving a link label keeps @Odin as text without changing the address or a tag outside it', () => {
+  const source = '[Ask &#64;Odin](https://example.org/@odin) @[Odin](odin:odin)';
+  assert.equal(commentHtmlToMarkdown(renderCommentHtml(source)), source);
+});
+
+test('a tag that brings someone with a task access link into a channel saves as its resource token', () => {
+  const source = 'Can you check this, @[Casey Contractor](resource:5c1d2e3f-aaaa-4bbb-8ccc-0123456789ab)?';
+  const html = renderCommentHtml(source);
+  assert.ok(html.includes('data-mention-ref="resource:5c1d2e3f-aaaa-4bbb-8ccc-0123456789ab"'));
   assert.equal(commentHtmlToMarkdown(html), source);
 });

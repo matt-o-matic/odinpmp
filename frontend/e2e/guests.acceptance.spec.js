@@ -102,7 +102,7 @@ test('a guest posts, uploads a file in parts and comments on it in their channel
   expect(world.calls.find((call) => call.method === 'POST' && call.path === '/channels/channel-deal/posts').body.body).toBe('Thanks Pat, I will review by Friday');
 
   await page.getByRole('button', { name: 'Files', exact: true }).click();
-  await page.getByRole('button', { name: 'Upload file' }).click();
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Upload a file' });
   await dialog.getByLabel('File', { exact: true }).setInputFiles({ buffer: Buffer.from('Network diagram v1'), mimeType: 'text/plain', name: 'diagram.txt' });
   await dialog.getByRole('button', { name: 'Upload file' }).click();
@@ -113,7 +113,7 @@ test('a guest posts, uploads a file in parts and comments on it in their channel
   expect(world.calls.filter((call) => /^\/uploads/.test(call.path)).map((call) => `${call.method} ${call.path.replace(/upload-\d+/, 'upload')}`)).toEqual(['POST /uploads', 'POST /uploads/upload/parts', 'POST /uploads/upload/complete']);
   expect(world.calls.some((call) => call.method === 'PUT' && call.path.startsWith('/api/file-transfers/parts/'))).toBe(true);
 
-  await row.getByRole('button', { name: 'Show versions and links for diagram.txt' }).click();
+  await row.getByRole('button', { name: 'Show versions, comments and more for diagram.txt' }).click();
   await expect(row.getByText('Who can see it')).toHaveCount(0);
   await expect(row.getByRole('button', { name: 'Delete file' })).toHaveCount(0);
   const comment = row.getByRole('textbox', { name: 'Comment on diagram.txt' });
@@ -142,6 +142,21 @@ test('a guest\u2019s bell shows a mention from their channel and opens it in the
   expect(world.calls.find((call) => call.path === '/me/notifications/read').body).toEqual({ ids: ['n-1'] });
   await expect(page.getByRole('button', { name: 'Notifications', exact: true })).toBeVisible();
   api.assertNoUnexpectedRequests();
+});
+
+test('a guest can preview a task document without starting its default download', async ({ page }, info) => {
+  const tasks = [{ assignedToMe: true, id: 'task-gina', name: 'Review the plan', status: 'Not Started' }];
+  const { world } = await asGuest(page, createGuestWorld({ signedIn: true, tasks, wholeBoard: true }));
+  world.files.push({ id: 'guest-plan', fileName: 'Plan.docx', targetId: 'task-gina', targetType: 'task', version: 1, scanStatus: 'clean' });
+  await page.goto('guest');
+  const list = page.getByTestId('guest-tasks');
+  await list.locator('.guest-tasks__row').first().click();
+  if (info.project.name === 'chromium-mobile') await list.getByRole('button', { name: 'Actions for Plan.docx' }).tap();
+  else await list.getByRole('button', { name: 'Plan.docx', exact: true }).focus();
+  const panel = page.getByRole('group', { name: 'Actions for Plan.docx' });
+  await expect(panel.getByRole('button', { name: 'Preview' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Open in Word' })).toBeVisible();
+  expect(world.calls.filter((call) => call.path.includes('/download-url'))).toEqual([]);
 });
 
 test('a guest changes the status of their pursuit task, comments on it and attaches a file; others\u2019 tasks are read-only', async ({ page }, testInfo) => {
@@ -182,7 +197,7 @@ test('a guest changes the status of their pursuit task, comments on it and attac
 
   await list.locator('input[type="file"]').setInputFiles({ buffer: Buffer.from('Network diagram v1'), mimeType: 'text/plain', name: 'diagram.txt' });
   await expect(list.getByText('diagram.txt attached.', { exact: false })).toBeVisible();
-  await expect(list.getByRole('button', { name: 'diagram.txt' })).toBeVisible();
+  await expect(list.getByRole('button', { name: 'diagram.txt', exact: true })).toBeVisible();
   expect(world.calls.find((call) => call.method === 'POST' && call.path === '/uploads').body).toMatchObject({ fileName: 'diagram.txt', targetId: 'task-gina', targetType: 'task' });
   await page.screenshot({ path: testInfo.outputPath('guest-tasks.png') });
   await expectNoSeriousAxe(page, '.guest-home');

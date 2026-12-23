@@ -1,19 +1,21 @@
 import MarkdownIt from 'markdown-it';
 import TurndownService from 'turndown';
 
-import { sanitizeClientRichHtml } from './html.js';
+import { enableIpv6Links, sanitizeClientRichHtml } from './html.js';
 
 // Requirements comments (topic discussions and annotation threads) are stored as Markdown.
 // Tags are stored inline as @[Name](user:<id>), @[Name](stakeholder:<id>), or, in the
 // portal, @[Name](person:<key>) (backend/src/modules/requirements/mentions). A channel post can
-// tag Odin as @[Odin](odin:odin) (backend/src/modules/channels/odin-tag.js). Underline has no
+// tag Odin as @[Odin](odin:odin) (backend/src/modules/channels/odin-tag.js), and a member can
+// tag someone with a task access link into a channel as @[Name](resource:<id>), which the server
+// stores as their guest tag (backend/src/modules/channels/channel-link-holders.js). Underline has no
 // Markdown form, so it is kept as <u>…</u>, the only HTML a comment may contain; any other
 // HTML in the source is shown as text. Single line breaks are kept, so comments written as
 // plain text before rich text read the same. Tables are GFM pipe tables.
 
 const COMMENT_TAGS = new Set(['A', 'BLOCKQUOTE', 'BR', 'CODE', 'EM', 'H1', 'H2', 'H3', 'LI', 'OL', 'P', 'PRE', 'S', 'SPAN', 'STRONG', 'TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'U', 'UL']);
-const MENTION_TOKEN = /^@\[([^\]\n]{1,120})\]\((user|stakeholder|person|odin):([A-Za-z0-9_-]{1,64})\)/;
-const MENTION_REF = /^(user|stakeholder|person|odin):[A-Za-z0-9_-]{1,64}$/;
+const MENTION_TOKEN = /^@\[([^\]\n]{1,120})\]\((user|stakeholder|person|odin|resource):([A-Za-z0-9_-]{1,64})\)/;
+const MENTION_REF = /^(user|stakeholder|person|odin|resource):[A-Za-z0-9_-]{1,64}$/;
 const UNDERLINE_TAG = /^<\/?u>/;
 
 function escapeHtml(value = '') {
@@ -30,6 +32,11 @@ export function mentionKind(kind) {
 }
 
 const parser = new MarkdownIt({ breaks: true, html: false, linkify: true, typographer: false });
+enableIpv6Links(parser);
+
+export function webLinksInText(text) {
+  return (parser.linkify.match(text) ?? []).filter((match) => /^https?:\/\//i.test(match.url));
+}
 
 parser.inline.ruler.before('link', 'odin_mention', (state, silent) => {
   if (state.src.charCodeAt(state.pos) !== 0x40 /* @ */) return false;
@@ -61,6 +68,20 @@ const turndown = new TurndownService({
   headingStyle: 'atx',
   hr: '---',
   strongDelimiter: '**',
+});
+
+// Keep IPv6 host brackets literal when the editor converts a pasted URL to Markdown.
+const escapeText = turndown.escape.bind(turndown);
+turndown.escape = (text) => escapeText(text).replace(/https?:\/\/\\\[[a-f0-9:.]{2,45}\\\]/gi, (escaped) => {
+  const url = escaped.replaceAll('\\', '');
+  return URL.canParse(url) ? url : escaped;
+});
+
+// Editing a saved web title must not turn its text into a request for Odin to answer.
+const inlineLink = turndown.options.rules.inlineLink;
+turndown.addRule('linkLabel', {
+  filter: inlineLink.filter,
+  replacement: (content, node, options) => inlineLink.replacement(content.replace(/@(?=odin\b)/gi, '&#64;'), node, options),
 });
 
 // Turndown's own rule pads markers ("-   one"); comments read "- one" and "1. one".

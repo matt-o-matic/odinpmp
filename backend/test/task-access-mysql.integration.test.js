@@ -6,8 +6,10 @@ import test from 'node:test';
 import mysql from 'mysql2/promise';
 
 import { bootstrapMysqlSchema } from '../src/jobs/bootstrap-schema.lib.js';
+import { notifyLinkHolderMentions } from '../src/modules/access/access-comments.js';
 import { createMysqlAccessRepository } from '../src/modules/access/access.repository.js';
 import { createMysqlAssistantRepository } from '../src/modules/assistant/assistant.repository.js';
+import { createInMemoryMailRepository } from '../src/modules/mail/mail.repository.js';
 import { createMysqlProjectsRepository } from '../src/modules/projects/projects.repository.js';
 import { createMysqlRequirementsRepository } from '../src/modules/requirements/requirements.repository.js';
 import { createMysqlResourceFinanceRepository } from '../src/modules/resource-finance/resource-finance.repository.js';
@@ -158,5 +160,41 @@ test('MySQL requirements tokens minted by an access link leave the link alone an
     assert.equal(await requirements.revokeTokensCreatedBy({ createdBy: 'access-link:link-1', now: new Date('2026-10-06T10:00:00.000Z'), tenantId }), 1);
     assert.equal((await requirements.findAccessTokenByHash({ tokenHash: 'e'.repeat(64) })).token.revokedAt, '2026-10-06T10:00:00.000Z');
     assert.equal((await requirements.findAccessTokenByHash({ tokenHash: 'd'.repeat(64) })).token.revokedAt, null);
+  });
+});
+
+test('MySQL tags: a link holder’s comment names them in mention emails, and tagging them mints a mention token', { skip: !databaseUrl, timeout: 300_000 }, async () => {
+  await withDatabase('access_tags', async ({ pool, projectId, tenantId }) => {
+    const mailRepository = createInMemoryMailRepository();
+    const projects = createMysqlProjectsRepository({ frontendAppUrl: 'https://odin.test/app', mailRepository, pool });
+    const resources = createMysqlResourceFinanceRepository({ pool });
+    const access = createMysqlAccessRepository({ pool });
+    const assistantRepository = createMysqlAssistantRepository({ pool });
+    const requirementsRepository = createMysqlRequirementsRepository({ assistantRepository, pool });
+    const mona = { id: randomUUID(), name: 'Mona Member' };
+    await pool.execute('INSERT INTO users (id, name, email) VALUES (?, ?, ?)', [mona.id, mona.name, `mona-${mona.id}@example.com`]);
+    await pool.execute('INSERT INTO user_tenant (id, user_id, tenant_id, role) VALUES (?, ?, ?, ?)', [randomUUID(), mona.id, tenantId, 'user']);
+    const casey = await resources.createResource({ input: { billRate: 0, capacityHoursPerWeek: 40, costRate: 0, currency: 'USD', email: 'casey@vendor.example', location: '', minBillRate: null, name: 'Casey Contractor', poolId: null, roles: [], skills: [], status: 'active', userId: null }, tenantId });
+    await resources.createAllocation({ input: { allocationPercent: 50, billRate: null, endDate: '2099-12-31', hoursPerWeek: 20, origin: 'manual', projectId, resourceId: casey.id, role: '', scenario: 'baseline', startDate: '2026-01-01', status: 'active' }, tenantId });
+    await access.setTaskAccess({ by: mona.id, now: new Date(), projectId, resourceId: casey.id, scope: 'own', tenantId });
+    const actor = { id: `resource:${casey.id}`, name: casey.name };
+    const epic = await projects.createProjectItem({ input: { item: { name: 'Storefront', status: 'Not Started' }, itemType: 'epic', parentId: null }, projectId, tenantId, user: mona });
+    const story = await projects.createProjectItem({ input: { item: { name: 'Checkout', status: 'Not Started' }, itemType: 'story', parentId: epic.item.id }, projectId, tenantId, user: mona });
+    const task = await projects.createProjectItem({ input: { item: { assigneeId: actor.id, name: 'Card form', status: 'Not Started' }, itemType: 'task', parentId: story.item.id }, projectId, tenantId, user: mona });
+
+    // Casey, through the link, tags Mona: her email names Casey, not "Unknown user".
+    await projects.addComment({ comment: `<p><span class="mention" data-mention-label="Mona Member" data-user-id="${mona.id}">@Mona Member</span> done</p>`, parentId: null, projectId, targetId: task.item.id, targetType: 'task', tenantId, user: actor });
+    const toMona = mailRepository.state.queue.find((row) => row.recipientEmail === `mona-${mona.id}@example.com`);
+    assert.match(toMona?.body ?? '', /Casey Contractor/);
+
+    // Mona tags Casey: a mention token on Casey's access link, and an email that opens the task.
+    const comment = await projects.addComment({ comment: `<p><span class="mention" data-mention-label="Casey Contractor" data-user-id="${actor.id}">@Casey Contractor</span> thanks</p>`, parentId: null, projectId, targetId: task.item.id, targetType: 'task', tenantId, user: mona });
+    const deps = { accessRepository: access, assistantRepository, frontendAppUrl: 'https://odin.test/app', mailRepository, projectRepository: projects, requirementsRepository, resourceFinanceRepository: resources };
+    const sent = await notifyLinkHolderMentions(deps, { author: mona, commentId: comment.id, html: comment.comment, projectId, targetId: task.item.id, targetType: 'task', tenantId });
+    assert.deepEqual(sent, [actor.id]);
+    const [tokens] = await pool.execute('SELECT t.purpose, t.created_by AS createdBy FROM access_link_tokens t JOIN access_links l ON l.id = t.link_id WHERE l.email = ?', ['casey@vendor.example']);
+    assert.deepEqual(tokens.map((row) => [row.purpose, row.createdBy]), [['mention', `mention:${mona.id}`]]);
+    const toCasey = mailRepository.state.queue.find((row) => row.recipientEmail === 'casey@vendor.example');
+    assert.match(toCasey?.body ?? '', new RegExp(`/app/access/[A-Za-z0-9_-]+/projects/${projectId}\\?item=${task.item.id}`));
   });
 });

@@ -3,7 +3,7 @@ import { Dropdown } from 'bootstrap';
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { readCollapsed, writeCollapsed } from '../../lib/chat/chat.js';
+import { bellDestination, readCollapsed, writeCollapsed } from '../../lib/chat/chat.js';
 import { notificationsStore } from '../../lib/notifications/index.js';
 import { badgeLabel, groupByProject, notificationTimeLabel } from '../../lib/notifications/notifications.js';
 
@@ -60,7 +60,7 @@ function close() {
 async function open(notification) {
   close();
   if (!notification.readAt) void notifications.markRead([notification.id]);
-  await router.push(notification.path).catch(() => null);
+  await router.push(bellDestination(router, notification.path)).catch(() => null);
 }
 
 // The button disables itself once nothing is unread; focus goes back to the bell so the keyboard

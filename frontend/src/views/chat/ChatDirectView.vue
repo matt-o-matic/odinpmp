@@ -7,12 +7,13 @@ import ChatPaneHeader from '../../components/chat/ChatPaneHeader.vue';
 import { apiClient, authSession } from '../../lib/auth/index.js';
 import { CHANNEL_API_KEY } from '../../lib/channels/channel-api.js';
 import { channelErrorMessage } from '../../lib/channels/channels.js';
+import { messagesRoute } from '../../lib/chat/chat.js';
 import { useChatShell } from '../../lib/chat/chat-shell.js';
 import { createDirectMessageApi } from '../../lib/chat/direct-message-api.js';
 import { createLiveUpdates, deferWhileHidden } from '../../lib/live/live-updates.js';
 import { provideProjectRefresh } from '../../lib/live/live-refresh.js';
 
-// A direct message in Odin Chat: the channel conversation, its posts, replies, tags and
+// A direct message in either interface: the channel conversation, its posts, replies, tags and
 // attachments, calling the conversation's routes through direct-message-api.js. An attached file
 // opens in its post (PostAttachments.vue). Other members' posts arrive on the conversation's own
 // live stream.
@@ -20,6 +21,7 @@ const route = useRoute();
 const shell = useChatShell();
 const token = computed(() => authSession.state.token);
 const conversationId = computed(() => String(route.params.conversationId ?? ''));
+const backTo = computed(() => route.meta.chatLayout ? { name: 'chat-home' } : messagesRoute());
 
 provide(CHANNEL_API_KEY, createDirectMessageApi(apiClient));
 
@@ -34,12 +36,16 @@ const others = computed(() => conversation.value?.members?.filter((member) => me
 const detail = computed(() => (conversation.value?.isGroup ? `${conversation.value.members.length} people` : 'Direct message'));
 
 async function load() {
+  const id = conversationId.value;
   loadError.value = '';
   missing.value = false;
   try {
-    conversation.value = (await apiClient.getDirectConversation(conversationId.value, token.value)).conversation;
-    if (typeof document !== 'undefined') document.title = `${conversation.value.title} · Odin Chat`;
+    const result = await apiClient.getDirectConversation(id, token.value);
+    if (id !== conversationId.value) return;
+    conversation.value = result.conversation;
+    if (route.meta.chatLayout && typeof document !== 'undefined') document.title = `${conversation.value.title} · Odin Chat`;
   } catch (error) {
+    if (id !== conversationId.value) return;
     conversation.value = null;
     if (error?.status === 404) missing.value = true;
     else loadError.value = channelErrorMessage(error, 'This conversation could not load.');
@@ -70,8 +76,9 @@ function startLive() {
   };
 }
 
-watch(conversationId, () => {
+watch(conversationId, (id) => {
   conversation.value = null;
+  if (!id) return;
   void load();
   startLive();
 }, { immediate: true });
@@ -80,7 +87,7 @@ onBeforeUnmount(() => stopLive?.());
 
 <template>
   <section class="chat-direct">
-    <ChatPaneHeader :title="conversation?.title ?? (missing ? 'Conversation' : 'Loading…')">
+    <ChatPaneHeader :back-to="backTo" :title="conversation?.title ?? (missing ? 'Conversation' : 'Loading…')">
       <p v-if="conversation" class="chat-direct__members">
         {{ detail }}<template v-if="conversation.isGroup">: you, {{ others.map((member) => member.name).join(', ') }}</template>
       </p>

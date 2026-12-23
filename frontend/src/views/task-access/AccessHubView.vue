@@ -6,6 +6,7 @@ import PortalHeader from '../../components/requirements/portal/PortalHeader.vue'
 import AccessLinkProblem from '../../components/task-access/AccessLinkProblem.vue';
 import '../../components/task-access/task-access.css';
 import { apiClient } from '../../lib/auth/index.js';
+import { forgetLinkTokens, isDeadLinkProblem, rememberLinkToken } from '../../lib/task-access/remembered-links.js';
 import {
   accessLinkText,
   classifyAccessError,
@@ -43,6 +44,7 @@ async function load() {
   try {
     const data = await apiClient.getAccessHub(token.value);
     if (current !== sequence) return;
+    rememberLinkToken(token.value);
     const direct = directTasksProjectId(data);
     if (direct) {
       await router.replace(tasksLink(direct));
@@ -52,6 +54,7 @@ async function load() {
   } catch (error) {
     if (current !== sequence) return;
     problem.value = classifyAccessError(error);
+    if (isDeadLinkProblem(problem.value)) forgetLinkTokens([token.value]);
   }
 }
 

@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router';
 
 import RequirementsComment from '../RequirementsComment.vue';
 import RequirementsConfirmDialog from '../RequirementsConfirmDialog.vue';
+import RequirementsMarkdown from '../RequirementsMarkdown.vue';
 import RequirementsCommentEditor from '../RequirementsCommentEditor.vue';
 import RequirementsSummaryPanel from '../RequirementsSummaryPanel.vue';
 import { apiClient } from '../../../lib/auth/index.js';
@@ -244,7 +245,7 @@ function jumpTo(section) {
           <span v-if="topic.isAssignedToMe" class="rq-xs rq-muted">{{ topic.assignmentRole === 'primary' ? 'You own this question' : topic.assignmentRole === 'required' ? 'Your answer is required' : 'Assigned to you' }}</span>
         </div>
         <h1 class="rq-title rq-title--lg" tabindex="-1">{{ topic.prompt }}</h1>
-        <p v-if="topic.rationale" class="rq-small rq-muted mb-0">{{ topic.rationale }}</p>
+        <RequirementsMarkdown v-if="topic.rationale" class="rq-muted" :source="topic.rationale" />
         <p v-if="topic.settles" class="rq-xs rq-muted mb-0">Settles: {{ topic.settles }}</p>
       </header>
 

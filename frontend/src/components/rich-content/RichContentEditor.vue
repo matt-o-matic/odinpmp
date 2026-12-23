@@ -231,10 +231,13 @@ async function mentionItems(query) {
   }
 
   // Runs on each keystroke after "@", so it stays in the background.
-  const result = await apiClient.passive.getMentionables(props.projectId, query, props.token);
+  // On an epic, story or task the list also has the people with a task access link who can be
+  // tagged there.
+  const target = { targetId: props.targetId, targetType: props.targetType };
+  const result = await apiClient.passive.getMentionables(props.projectId, query, props.token, target);
 
   return result.users.slice(0, 8).map((user) => ({
-    detail: '',
+    detail: user.detail ?? '',
     id: user.id,
     label: user.name,
     name: user.name,
@@ -333,8 +336,10 @@ function createMentionSuggestion() {
           return;
         }
 
-        element.style.left = `${rect.left + window.scrollX}px`;
-        element.style.top = `${rect.bottom + window.scrollY + 8}px`;
+        // In a modal dialog the list is fixed to the viewport; on the page it scrolls with it.
+        const fixed = element.style.position === 'fixed';
+        element.style.left = `${rect.left + (fixed ? 0 : window.scrollX)}px`;
+        element.style.top = `${rect.bottom + (fixed ? 0 : window.scrollY) + 8}px`;
       }
 
       return {
@@ -399,8 +404,12 @@ function createMentionSuggestion() {
           status = document.createElement('span');
           status.className = 'visually-hidden';
           status.setAttribute('role', 'status');
-          document.body.appendChild(element);
-          document.body.appendChild(status);
+          // A modal <dialog> sits in the top layer, above anything added to the body, so the
+          // list goes inside the dialog when the editor is in one.
+          const modal = root.value?.closest('dialog[open]') ?? null;
+          if (modal) element.style.position = 'fixed';
+          (modal ?? document.body).appendChild(element);
+          (modal ?? document.body).appendChild(status);
           renderList();
           positionElement(inputProps.clientRect);
         },

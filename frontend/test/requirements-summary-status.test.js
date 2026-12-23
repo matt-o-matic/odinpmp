@@ -7,6 +7,7 @@ import {
   describeSummaryRefreshOutcome,
   describeSummaryStatus,
   summaryPeople,
+  summaryRefreshArrived,
 } from '../src/lib/requirements/requirements-summary-status.js';
 
 const now = new Date('2026-10-07T12:00:00Z');
@@ -34,10 +35,20 @@ test('refresh outcomes read clearly', () => {
   assert.match(describeSummaryRefreshOutcome({ outcome: 'no-input' }).message, /^Not enough input yet\./);
   assert.equal(describeSummaryRefreshOutcome({ outcome: 'failed' }).tone, 'error');
   assert.match(describeSummaryRefreshOutcome({ outcome: 'failed' }).message, /previous summary is still shown/);
+  assert.equal(describeSummaryRefreshOutcome({ outcome: 'queued' }), null, 'a background run needs no message');
   const notConfigured = describeSummaryRefreshError({ data: { details: { code: 'ai_not_configured' }, error: 'ai_not_configured' }, status: 503 });
   assert.match(notConfigured.message, /no AI provider is set up/);
   assert.match(describeSummaryRefreshError({ data: {}, status: 503 }).message, /no AI provider is set up/);
   assert.match(describeSummaryRefreshError({ data: {}, status: 500 }).message, /Try again/);
+});
+
+test('a background refresh has arrived once a new attempt is stored or nothing is pending', () => {
+  const started = { lastAttemptAt: '2026-10-07T11:00:00Z', lastAttemptStatus: 'ok', refreshPending: false };
+  assert.equal(summaryRefreshArrived(started, { ...started, refreshPending: true }), false, 'still running');
+  assert.equal(summaryRefreshArrived(started, { lastAttemptAt: '2026-10-07T12:00:00Z', lastAttemptStatus: 'failed', refreshPending: true }), true, 'a failed run with a retry queued');
+  assert.equal(summaryRefreshArrived(started, { ...started, refreshPending: false }), true, 'the run stored nothing');
+  assert.equal(summaryRefreshArrived({}, { lastAttemptAt: '2026-10-07T12:00:00Z', lastAttemptStatus: 'ok', refreshPending: false }), true, 'the first summary');
+  assert.equal(summaryRefreshArrived(started, null), false);
 });
 
 test('summary people use the names the API sends, with or without actor refs', () => {

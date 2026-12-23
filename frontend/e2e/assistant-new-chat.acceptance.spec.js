@@ -103,4 +103,42 @@ test.describe('assistant new chats', () => {
     await expect(workspace.getByRole('heading', { name: 'Project health check' })).toBeVisible();
     api.assertNoUnexpectedRequests();
   });
+
+  test('a message carries an uploaded Word document and a file from the project', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === 'chromium-mobile', 'Checked on desktop.');
+    const api = await installSyntheticApi(page);
+    const uploads = [];
+    await page.route('http://localhost:3001/api/assistant/uploads', (route) => {
+      uploads.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true, upload: { contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', expiresAt: '2026-12-05T12:00:00.000Z', fileName: 'Budget memo.docx', filed: null, id: 'upload-1', kind: 'document', readable: true, size: 1200 } }, status: 201 });
+    });
+    await page.route(`http://localhost:3001/api/projects/${syntheticProject.id}/files?*`, (route) => route.fulfill({ json: { canWrite: true, files: [
+      { audience: 'internal', contentType: 'text/plain', fileName: 'Cutover plan.txt', fileSize: 420, folderPath: null, id: 'file-plan', scanStatus: 'clean', targetId: syntheticProject.id, targetName: syntheticProject.name, targetType: 'project', updatedAt: '2026-11-30T10:00:00.000Z', version: 1 },
+    ], ok: true } }));
+    await authenticateSyntheticUser(page);
+    await page.goto(`projects/${syntheticProject.id}`);
+    const workspace = await openAssistant(page);
+
+    await workspace.getByRole('button', { name: 'Attach files' }).click();
+    const chooser = page.waitForEvent('filechooser');
+    await workspace.getByRole('button', { name: 'Upload from computer' }).click();
+    await (await chooser).setFiles({ buffer: Buffer.from('PK fake docx'), mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', name: 'Budget memo.docx' });
+    const files = workspace.getByRole('list', { name: 'Attached files' });
+    await expect(files).toContainText('Budget memo.docx');
+    expect(uploads[0].fileName).toBe('Budget memo.docx');
+
+    await workspace.getByRole('button', { name: 'Attach files' }).click();
+    await workspace.getByRole('button', { name: 'Choose from project files' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose files' });
+    await dialog.getByRole('checkbox').first().check();
+    await dialog.getByRole('button', { name: 'Add file' }).click();
+    await expect(files).toContainText('Cutover plan.txt');
+    await expect(files).toContainText('From the project');
+
+    const sent = page.waitForRequest((request) => request.method() === 'POST' && /\/api\/assistant\/chats\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
+    await workspace.getByLabel('Message the assistant').fill('Compare these two.');
+    await workspace.getByLabel('Message the assistant').press('Enter');
+    expect((await sent).postDataJSON().attachments).toEqual([{ uploadId: 'upload-1' }, { fileId: 'file-plan', mimeType: 'text/plain', name: 'Cutover plan.txt', size: 420 }]);
+    api.assertNoUnexpectedRequests();
+  });
 });

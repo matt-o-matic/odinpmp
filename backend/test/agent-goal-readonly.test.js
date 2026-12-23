@@ -109,6 +109,8 @@ test('a monitor check reads, but every change it tries is refused before it reac
   assert.deepEqual(listed.body.comments, [], 'no comment was posted');
   const chat = await harness.getChat(result.chatId);
   assert.equal(chat.title, 'Watch: Launch date slipping', 'the chat is named for the monitor, not "Goal run"');
+  assert.equal(chat.messages[0].role, 'user');
+  assert.equal(chat.messages[0].fromComposer, false);
   const reply = chat.messages.at(-1);
   assert.equal(reply.changes ?? null, null);
   assert.deepEqual(reply.activity.filter((entry) => entry.ok).map((entry) => entry.name), ['odin_project_overview']);

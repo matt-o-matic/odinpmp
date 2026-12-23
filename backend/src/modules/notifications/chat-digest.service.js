@@ -77,7 +77,7 @@ export async function flushDueChatDigests({
   const at = clock();
   const due = await notificationsRepository.listDueChatDigests({ dueBefore: new Date(at.getTime() - quietMs), limit, now: at });
   summary.due = due.length;
-  const deps = { authRepository, frontendAppUrl, guests: guestDirectory ?? createChannelGuestDirectory({ projectRepository }), mailRepository, notificationsRepository, projectRepository };
+  const deps = { authRepository, frontendAppUrl, guests: guestDirectory ?? createChannelGuestDirectory({ projectRepository }), mailRepository, notificationsRepository, projectRepository, quietMs };
   for (const entry of due) {
     const recipient = recipientOf(entry);
     try {
@@ -99,16 +99,18 @@ async function deliverDigest({ clock, deps, env, logger, quietMs, recipient, tra
   const owner = { ...recipient, claimToken: claim.claimToken, deliveryId: claim.deliveryId };
   if (claim.interruptedSend) logger?.logEvent?.({ context: { deliveryId: claim.deliveryId, principalType: recipient.principalType }, message: 'A previous chat digest attempt stopped while sending and may have been delivered; sending it again.' });
 
-  const prepared = await prepareDigest(deps, recipient, clock());
+  const preparedAt = clock();
+  const prepared = await prepareDigest(deps, recipient, preparedAt);
   if (!prepared.message) {
     await store.releaseChatDigest({ ...owner, now: clock(), released: await confirmedReleases(deps, recipient, prepared, clock()) });
     return 'skipped';
   }
 
-  // Everything the email depends on must still be what it was rendered from.
+  // Recheck current access and unread state against the same eligibility cutoff.
+  // An item aging into the digest during rendering belongs to the next run.
   let unchanged = false;
   try {
-    unchanged = (await decide(deps, recipient, clock())).basis === prepared.basis;
+    unchanged = (await decide(deps, recipient, preparedAt)).basis === prepared.basis;
   } finally {
     if (!unchanged) await store.abortChatDigestSend({ ...owner, now: clock() });
   }
@@ -117,7 +119,7 @@ async function deliverDigest({ clock, deps, env, logger, quietMs, recipient, tra
   // The last step before SMTP: the claim is still ours, the newest item's quiet period has
   // passed, and every item in the email is still pending and unread.
   const sendingAt = clock();
-  const begun = await store.beginChatDigestSend({ ...owner, dueBefore: new Date(sendingAt.getTime() - quietMs), leaseUntil: new Date(sendingAt.getTime() + DIGEST_LEASE_MS), now: sendingAt, sendIds: prepared.sendIds });
+  const begun = await store.beginChatDigestSend({ ...owner, dueBefore: new Date(preparedAt.getTime() - quietMs), leaseUntil: new Date(sendingAt.getTime() + DIGEST_LEASE_MS), now: sendingAt, preparedAt, sendCounts: prepared.sendCounts });
   if (!begun.ok) return 'deferred';
 
   let info;
@@ -140,13 +142,13 @@ async function deliverDigest({ clock, deps, env, logger, quietMs, recipient, tra
   } catch (error) {
     logger?.logError?.({ context: { deliveryId: claim.deliveryId }, error, level: 'warn', message: 'Chat digest sent; releasing left-out items is deferred to the next run.' });
   }
-  await store.completeChatDigestSend({ ...owner, now: clock(), providerMessageId: String(info?.messageId ?? ''), released, sentIds: prepared.sendIds });
+  await store.completeChatDigestSend({ ...owner, now: clock(), preparedAt, providerMessageId: String(info?.messageId ?? ''), released, sendCounts: prepared.sendCounts });
   return 'sent';
 }
 
 /** Reads, without side effects, everything this person's digest depends on. */
 async function readState(deps, recipient, at) {
-  const items = await deps.notificationsRepository.listChatDigestItems({ ...recipient, now: at });
+  const items = await deps.notificationsRepository.listChatDigestItems({ ...recipient, dueBefore: new Date(at.getTime() - deps.quietMs), now: at });
   const read = { canOpen: async () => false, digestOff: false, email: '', items, name: '', optedOut: false, timeZone: null };
   if (!items.length) return read;
   if (recipient.principalType === 'user') {
@@ -192,7 +194,11 @@ async function decide(deps, recipient, at) {
   if (included.length && read.digestOff) leaveOut(CHAT_DIGEST_RELEASE_REASONS.digestOff);
   const basis = JSON.stringify({
     email: read.email,
-    included: included.map((item) => [item.id, item.updatedAt, item.collapseCount]),
+    // A collapsed row can gain posts while the email is being rendered.
+    // Check that the same batch is still due. Completion only marks posts we rendered.
+    included: included.map((item) => item.collapseKey
+      ? [item.id, item.digestAfter, item.digestSentAt, item.summary.digestBaseCount]
+      : [item.id, item.updatedAt, item.collapseCount]),
     name: read.name,
     released: released.map((entry) => [entry.id, entry.reason]),
   });
@@ -214,7 +220,14 @@ async function prepareDigest(deps, recipient, at) {
   const decision = await decide(deps, recipient, at);
   const sendIds = decision.included.map((item) => item.id);
   if (!decision.included.length) return { basis: decision.basis, message: null, released: decision.released, sendIds };
-  const described = decision.included.map((item) => ({ ...describeNotification(item), item }));
+  const sendCounts = new Map(decision.included.map((item) => [item.id, item.collapseCount]));
+  const described = decision.included.map((item) => {
+    // An older worker may have reopened a sent row without recording the count.
+    // Show its latest post once, without claiming the full unread total is new.
+    const base = item.summary.digestBaseCount;
+    const collapseCount = item.digestSentAt && base == null ? 1 : item.collapseCount - Number(base ?? 0);
+    return { ...describeNotification({ ...item, collapseCount }), item };
+  });
   // Each item names the thread a reply is in, so two emails about one thread say so.
   const html = described.map(({ excerpt, item, thread, title }) => `
       <div class="item">
@@ -223,7 +236,7 @@ async function prepareDigest(deps, recipient, at) {
         ${excerpt ? `<blockquote>${escapeHtml(excerpt)}</blockquote>` : ''}
       </div>`).join('');
   const count = decision.included.length;
-  const first = describeNotification(decision.included[0]).title;
+  const first = described[0].title;
   const settings = recipient.principalType === 'user'
     ? `<a href="${escapeHtml(appUrl(deps.frontendAppUrl, '/user?tab=preferences'))}">Turn off the chat email digest</a> in your settings.`
     : 'Ask the person who invited you to stop these emails.';
@@ -241,5 +254,5 @@ async function prepareDigest(deps, recipient, at) {
       settingsHtml: settings,
     },
   });
-  return { basis: decision.basis, message: { html: rendered.body, subject: rendered.subject.slice(0, 255), to: decision.read.email }, released: decision.released, sendIds };
+  return { basis: decision.basis, message: { html: rendered.body, subject: rendered.subject.slice(0, 255), to: decision.read.email }, released: decision.released, sendCounts, sendIds };
 }

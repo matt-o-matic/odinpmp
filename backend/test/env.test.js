@@ -151,3 +151,41 @@ test('the demo login is seeded only when asked for, and never in production', ()
   assert.equal(loadEnv({ NODE_ENV: 'development', SEED_DEMO_USER: 'true' }).seedDemoUser, true);
   assert.equal(loadEnv({ JWT_SECRET: 'x'.repeat(32), SEED_DEMO_USER: '1' }).seedDemoUser, true);
 });
+
+test('loadEnv accepts only exact HTTPS Njovu callbacks', () => {
+  assert.deepEqual(loadEnv({ NODE_ENV: 'test' }).mcpNjovuRedirectUris, []);
+  const env = loadEnv({ NODE_ENV: 'test', MCP_NJOVU_REDIRECT_URIS: ' https://njovu.example.ts.net/api/odin/oauth/callback , https://NJOVU.example.com/api/odin/oauth/callback,' });
+  assert.deepEqual(env.mcpNjovuRedirectUris, ['https://njovu.example.ts.net/api/odin/oauth/callback', 'https://njovu.example.com/api/odin/oauth/callback']);
+  for (const value of [
+    'http://njovu.example.com/api/odin/oauth/callback',
+    'http://127.0.0.1:5000/api/odin/oauth/callback',
+    'https://njovu.example.com/api/odin/oauth/other',
+    'https://njovu.example.com/api/odin/oauth/callback/',
+    'https://njovu.example.com/api/odin/oauth/callback?next=1',
+    'https://njovu.example.com/api/odin/oauth/callback?',
+    'https://njovu.example.com/api/odin/oauth/callback#x',
+    'https://user:pass@njovu.example.com/api/odin/oauth/callback',
+    'njovu.example.com/api/odin/oauth/callback',
+    'https://njovu.example.com/api/odin/oauth/callback, ftp://njovu.example.com/api/odin/oauth/callback',
+    Array.from({ length: 11 }, (_, index) => `https://n${index}.example.com/api/odin/oauth/callback`).join(','),
+  ]) {
+    assert.throws(() => loadEnv({ NODE_ENV: 'test', MCP_NJOVU_REDIRECT_URIS: value }), /MCP_NJOVU_REDIRECT_URIS/, value);
+  }
+});
+
+test('a rejected Njovu callback is named by its position and its value never reaches the error', () => {
+  const ok = 'https://njovu.example.com/api/odin/oauth/callback';
+  for (const [value, rule] of [
+    [`${ok},https://user:s3cret-value@njovu.example.com/api/odin/oauth/callback`, /^MCP_NJOVU_REDIRECT_URIS entry 2 must not contain credentials\.$/],
+    [`${ok}?token=s3cret-value`, /^MCP_NJOVU_REDIRECT_URIS entry 1 must not have a query or fragment\.$/],
+    [`${ok}#s3cret-value`, /^MCP_NJOVU_REDIRECT_URIS entry 1 must not have a query or fragment\.$/],
+    ['s3cret-value', /^MCP_NJOVU_REDIRECT_URIS entry 1 is not a URL\.$/],
+    [`${ok},${ok},http://njovu.example.com/s3cret-value`, /^MCP_NJOVU_REDIRECT_URIS entry 3 must use https:\.$/],
+    ['https://njovu.example.com/s3cret-value', /^MCP_NJOVU_REDIRECT_URIS entry 1 must have the path \/api\/odin\/oauth\/callback\.$/],
+  ]) {
+    let message;
+    try { loadEnv({ NODE_ENV: 'test', MCP_NJOVU_REDIRECT_URIS: value }); } catch (error) { message = error.message; }
+    assert.match(message ?? '', rule, value);
+    assert.equal(message.includes('s3cret'), false, value);
+  }
+});

@@ -13,6 +13,8 @@
     "test:e2e:list": "playwright test --list"
   },
   "dependencies": {
+    "@floating-ui/dom": "1.8.0",
+    "@silurus/ooxml": "0.91.2",
     "@tiptap/extension-image": "^3.23.2",
     "@tiptap/extension-link": "^3.23.2",
     "@tiptap/extension-mention": "^3.23.2",

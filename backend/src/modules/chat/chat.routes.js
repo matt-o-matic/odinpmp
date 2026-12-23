@@ -10,6 +10,7 @@ import { pollInputSchema, pollVoteSchema } from '../channels/polls.schema.js';
 import { largeFileDeps } from '../vault/vault.routes.js';
 import { fileDownloadUrlQuerySchema, filePreviewUrlQuerySchema, fileUploadPartsSchema, fileUploadStartSchema } from '../vault/vault.schema.js';
 import { MAX_DIRECT_MEMBERS } from './chat.repository.js';
+import { memberFileForTitle } from './link-titles.js';
 import { getChatSidebarForUser, getChatUnreadForUser, listMentionsForUser, listThreadsForUser } from './chat.service.js';
 import {
   cancelDirectUpload,
@@ -107,6 +108,12 @@ export function createChatRouter(deps) {
   };
 
   router.get('/sidebar', send(200, (request) => getChatSidebarForUser(deps, user(request))));
+  router.post('/link-titles', send(200, (request) => deps.resolveLinkTitles(request.body, {
+    allowVersions: true,
+    reader: `member:${user(request).id}`,
+    readFile: (fileId) => memberFileForTitle(deps, user(request), fileId),
+    tenantId: tenantIdOf(user(request)),
+  })));
   router.get('/unread', send(200, (request) => getChatUnreadForUser(deps, user(request))));
   router.get('/mentions', send(200, (request) => listMentionsForUser(deps, user(request), mentionsQuerySchema.parse(request.query))));
   router.get('/threads', send(200, (request) => listThreadsForUser(deps, user(request))));
@@ -139,7 +146,7 @@ export function createChatRouter(deps) {
   router.get('/conversations/:conversationId/files', send(200, (request) => listDirectFiles(deps, user(request), conversationIdOf(request))));
   router.get('/conversations/:conversationId/files/:fileId/download-url', send(200, (request) => {
     const query = fileDownloadUrlQuerySchema.parse(request.query);
-    return getDirectDownloadUrl(deps, large, user(request), conversationIdOf(request), request.params.fileId, { inline: query.disposition === 'inline', version: query.version ?? null });
+    return getDirectDownloadUrl(deps, large, user(request), conversationIdOf(request), request.params.fileId, { inline: query.disposition === 'inline', office: query.disposition === 'office', version: query.version ?? null });
   }));
   router.get('/conversations/:conversationId/files/:fileId/preview-url', send(200, (request) => {
     const query = filePreviewUrlQuerySchema.parse(request.query);

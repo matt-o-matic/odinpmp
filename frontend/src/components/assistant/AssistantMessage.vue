@@ -7,6 +7,7 @@ import AssistantChangesCard from './AssistantChangesCard.vue';
 import AssistantProposalCard from './AssistantProposalCard.vue';
 import AssistantVisual from './AssistantVisual.vue';
 import AssistantTypingDots from './AssistantTypingDots.vue';
+import MessageContent from '../rich-content/MessageContent.vue';
 
 // One message in a chat. An assistant message shows its plan, a collapsible line for the tools it
 // used, the reply, sources, any confirmation or proposal card, and what it changed in Odin (with
@@ -77,11 +78,14 @@ async function copyReply() {
 <template>
   <article v-if="message.role === 'user'" class="message message--user" aria-label="Your message">
     <div class="message__bubble">
-      <p class="message__text">{{ message.content }}</p>
+      <MessageContent class="message__text" :own-prompt="message.fromComposer === true" :text="message.content" />
       <ul v-if="message.attachments?.length" class="message__files">
         <li v-for="file in message.attachments" :key="file.name">
           <i class="bi" :class="file.mimeType?.startsWith('image/') ? 'bi-image' : 'bi-file-earmark-text'" aria-hidden="true"></i>
-          {{ file.name }}
+          <MessageContent v-if="file.fileId && file.projectId">
+            <RouterLink :to="{ name: 'project-detail', params: { projectId: file.projectId }, query: { projectSettings: 'files', file: file.fileId } }">{{ file.name }}</RouterLink>
+          </MessageContent>
+          <template v-else>{{ file.name }}</template>
         </li>
       </ul>
     </div>
@@ -122,8 +126,7 @@ async function copyReply() {
     <div v-if="message.content" class="message__content rich-copy" @click="handleContentClick">
       <template v-for="(segment, index) in segments" :key="index">
         <AssistantVisual v-if="segment.kind === 'visual'" :visual="segment" />
-        <!-- eslint-disable-next-line vue/no-v-html -- rendered by renderRichTextToHtml, which sanitizes -->
-        <div v-else class="message__markdown" v-html="segment.html"></div>
+        <MessageContent v-else class="message__markdown" generated :html="segment.html" />
       </template>
     </div>
     <p v-if="message.error" class="message__error" role="alert">
@@ -194,6 +197,12 @@ async function copyReply() {
   white-space: pre-wrap;
 }
 
+.message__text :deep(a) {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.message__files a { color: inherit; }
 .message__files {
   display: flex;
   flex-wrap: wrap;

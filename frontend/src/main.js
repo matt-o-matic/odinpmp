@@ -11,6 +11,7 @@ import { DARK_MODE_KEY, readStoredDarkMode } from './lib/ui/theme.js';
 import App from './App.vue';
 import { authSession } from './lib/auth/index.js';
 import { listenForPushOpens } from './lib/notifications/open-from-push.js';
+import { startAppStatus } from './lib/app/start-app-status.js';
 import { router } from './router/index.js';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
@@ -23,6 +24,7 @@ import './style.css';
 
 async function bootstrap() {
   createApp(App).use(router).mount('#app');
+  startAppStatus();
   void authSession.restore().catch(() => null);
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     listenForPushOpens({ base: import.meta.env.BASE_URL, container: navigator.serviceWorker, origin: window.location.origin, router });

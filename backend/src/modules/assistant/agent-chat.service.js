@@ -19,6 +19,8 @@ import { generateChatTitle } from '../../lib/agent/agent-chat-title.js';
 import { applyRecoveryActions } from './assistant-recovery-actions.js';
 
 const ATTACHMENT_TEXT_LIMIT = 60000;
+// The most a project file's text route returns in one read (vault.schema.js FILE_TEXT_MAX_CHARS).
+const PROJECT_FILE_TEXT_LIMIT = 50000;
 
 const nowIso = () => new Date().toISOString();
 
@@ -102,7 +104,12 @@ function presentChat(chat, { projectNames = new Map(), running = false } = {}) {
     id: chat.id,
     messages: [...chat.messages, ...(interrupted ? [interruptedReply(chat.run)] : [])].map(({ attachments, changes, ...message }) => ({
       ...message,
-      ...(attachments?.length ? { attachments: attachments.map(({ name, mimeType, size }) => ({ mimeType, name, size })) } : {}),
+      // Only sendMessage records an attachments list, including [] for text. Goal and
+      // monitor runs also use the user role, but their prompts can contain other people's text.
+      ...(message.role === 'user' ? { fromComposer: !chat.origin && Array.isArray(attachments) } : {}),
+      ...(attachments?.length ? { attachments: attachments.map(({ fileId, name, mimeType, size }) => ({
+        mimeType, name, size, ...(fileId && chat.projectId ? { fileId, projectId: chat.projectId } : {}),
+      })) } : {}),
       ...(changes ? { changes: presentChanges(changes) } : {}),
     })),
     pending: chat.pending ? { args: chat.pending.args, callId: chat.pending.callId, description: chat.pending.description, label: chat.pending.label, name: chat.pending.name, target: chat.pending.target ?? '' } : null,
@@ -139,10 +146,26 @@ function chatSummary(chat, running) {
 const IMAGE_TOKENS = 1500;
 const imageCount = (item) => (Array.isArray(item?.content) ? item.content.filter((part) => part.type === 'input_image').length : 0);
 
+// Where an attached file came from, for the model: an upload it can file into the project when
+// asked (odin_file_chat_upload), or a project file it can read further.
+function attachmentOrigin(file) {
+  if (file.uploadId) return ` (uploaded to this chat as upload ${file.uploadId}, kept until ${file.expiresAt}; if the user asks to save or file it, use odin_file_chat_upload)`;
+  if (file.fileId) return ` (project file ${file.fileId})`;
+  return '';
+}
+
 function currentUserInput(message, attachments = []) {
   let text = message.content;
   for (const file of attachments) {
-    if (file.text) text += `\n\nAttached file "${file.name}":\n${file.text.slice(0, ATTACHMENT_TEXT_LIMIT)}`;
+    const origin = attachmentOrigin(file);
+    if (file.text) {
+      const more = file.text.length > ATTACHMENT_TEXT_LIMIT || file.textTruncated ? `\n[The file goes on${file.fileId ? '; read more with odin_read_project_file' : ''}.]` : '';
+      text += `\n\nAttached file "${file.name}"${origin}:\n${file.text.slice(0, ATTACHMENT_TEXT_LIMIT)}${more}`;
+    } else if (file.textError) {
+      text += `\n\nAttached file "${file.name}"${origin}: its text could not be read. ${file.textError}`;
+    } else if (file.dataUrl && origin) {
+      text += `\n\nAttached image "${file.name}"${origin}.`;
+    }
   }
   const images = attachments.filter((file) => file.dataUrl && file.mimeType?.startsWith('image/'));
   if (!images.length) return { content: text, role: 'user' };
@@ -205,8 +228,48 @@ export function createAgentChatService({
   openSession,
   projectRepository,
   turnQueue,
+  // Uploads to the assistant: { input(user, uploadId) } (chat-uploads.js chatUploadInput).
+  chatUploads = null,
 }) {
   const config = { ...DEFAULT_AGENT_CONFIG, ...agentConfig };
+
+  // A message's attachments as the turn uses them: uploads with their text or image, project
+  // files to read when the turn starts (readProjectAttachments), and older clients' inline files.
+  async function resolveAttachments(list, { chat, user }) {
+    const resolved = [];
+    for (const file of list) {
+      if (file.uploadId) {
+        if (!chatUploads) throw new HttpError(503, 'Uploads to the assistant are not available right now.');
+        resolved.push(await chatUploads.input(user, file.uploadId));
+      } else if (file.fileId) {
+        if (!chat.projectId) throw new HttpError(400, 'Project files can be attached in a chat about that project.', { details: { code: 'no_project' } });
+        resolved.push({ fileId: file.fileId, mimeType: file.mimeType, name: file.name, size: file.size ?? null });
+      } else {
+        resolved.push(file);
+      }
+    }
+    return resolved;
+  }
+
+  // Project files attached to the message, read as the person through the assistant's own file
+  // routes: an image to look at, or the start of a document's text.
+  async function readProjectAttachments(api, projectId, attachments) {
+    return Promise.all(attachments.map(async (file) => {
+      if (!file.fileId || !projectId) return file;
+      const path = `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(file.fileId)}`;
+      try {
+        if (/^image\/(png|jpe?g|gif|webp)$/i.test(file.mimeType ?? '')) {
+          const viewed = await api.request('GET', `${path}/view`, { query: { agentView: 1 } });
+          return { ...file, dataUrl: `data:${viewed.contentType};base64,${viewed.contentBase64}` };
+        }
+        const read = await api.request('GET', `${path}/text`, { query: { agentView: 1, maxChars: PROJECT_FILE_TEXT_LIMIT, offset: 0 } });
+        const window = read.text ?? {};
+        return { ...file, text: window.content ?? '', textTruncated: Number(window.totalChars ?? 0) > Number(window.end ?? 0) };
+      } catch (error) {
+        return { ...file, textError: error?.message ?? 'It could not be read.' };
+      }
+    }));
+  }
   // Chats that run for another surface (Odin in channels): its hooks hear when each turn starts
   // and settles, and when an undo changes a reply. They are kept out of the chat list.
   const origins = new Map();
@@ -326,7 +389,8 @@ export function createAgentChatService({
       // An origin may add images for the model to look at (the images of a channel post that
       // tagged @odin), read for this request and never stored in the chat.
       const originImages = resuming ? [] : await Promise.resolve(origin?.inputImages?.(chat)).catch(() => []) ?? [];
-      const current = resuming ? null : currentUserInput(userMessage, [...attachments, ...originImages]);
+      const read = resuming ? [] : await readProjectAttachments(recorder.api, chat.projectId, attachments);
+      const current = resuming ? null : currentUserInput(userMessage, [...read, ...originImages]);
       const input = resuming ? null : [...transcriptInput(transcript), current];
       const [triage, context] = await Promise.all([
         resuming
@@ -611,9 +675,16 @@ export function createAgentChatService({
           if (waiting) waiting.confirmation.status = 'skipped';
           chat.pending = null;
         }
-        const attachments = input.attachments ?? [];
+        const attachments = await resolveAttachments(input.attachments ?? [], { chat, user });
         const message = {
-          attachments: attachments.map((file) => ({ mimeType: file.mimeType, name: file.name, size: file.size ?? null, ...(file.text ? { text: file.text.slice(0, ATTACHMENT_TEXT_LIMIT) } : {}) })),
+          attachments: attachments.map((file) => ({
+            mimeType: file.mimeType,
+            name: file.name,
+            size: file.size ?? null,
+            ...(file.uploadId ? { expiresAt: file.expiresAt, uploadId: file.uploadId } : {}),
+            ...(file.fileId ? { fileId: file.fileId } : {}),
+            ...(file.text ? { text: file.text.slice(0, ATTACHMENT_TEXT_LIMIT) } : {}),
+          })),
           content: input.message,
           createdAt: nowIso(),
           id: randomUUID(),

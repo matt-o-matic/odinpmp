@@ -10,6 +10,7 @@
 import { createSharedEventStreams } from '../projects/shared-project-events.js';
 import { ApiError } from '../api/client.js';
 import { resolveApiBaseUrl } from '../api/base-url.js';
+import { labelWebLinks } from '../rich-content/message-links.js';
 
 export const GUEST_CSRF_COOKIE = 'odin_guest_csrf';
 // A non-empty token for screens that wait for one: guests have a cookie instead.
@@ -90,10 +91,12 @@ export function createGuestApi({
     throw new ApiError('Guests upload in parts only.', { data: { details: { code: 'large_uploads_unavailable' } }, status: 503 });
   };
 
+  const message = (payload, limit) => labelWebLinks(payload, (urls, timeoutMs) => api.resolveLinkTitles(urls, true, timeoutMs), root, limit);
   const api = {
     baseUrl: root.replace(/\/$/, ''),
     clientId,
     isGuest: true,
+    resolveLinkTitles: (urls, web = false, timeoutMs = 5000) => request(g('/link-titles'), { body: { urls, web }, method: 'POST', signal: AbortSignal.timeout(timeoutMs) }),
     resolveTransferUrl(value) {
       return /^https?:\/\//i.test(value) ? value : new URL(String(value).replace(/^\//, ''), root).toString();
     },
@@ -109,7 +112,7 @@ export function createGuestApi({
     // A pursuit task of the guest: status, comments and attachments (guest-tasks.js on the server).
     updateTask: (projectId, taskId, payload) => request(g(`/projects/${seg(projectId)}/tasks/${seg(taskId)}`), { body: payload, method: 'PATCH' }),
     listTaskComments: (projectId, taskId) => request(g(`/projects/${seg(projectId)}/tasks/${seg(taskId)}/comments`)),
-    addTaskComment: (projectId, taskId, text) => request(g(`/projects/${seg(projectId)}/tasks/${seg(taskId)}/comments`), { body: { text }, method: 'POST' }),
+    addTaskComment: async (projectId, taskId, text) => request(g(`/projects/${seg(projectId)}/tasks/${seg(taskId)}/comments`), { body: await message({ text }, 10_000), method: 'POST' }),
     listTaskFiles: (projectId, taskId) => request(g(`/projects/${seg(projectId)}/tasks/${seg(taskId)}/files`)),
 
     // The channel screens' methods, by the app client's names.
@@ -122,16 +125,16 @@ export function createGuestApi({
       const query = search.toString();
       return request(g(`/channels/${seg(channelId)}/posts${query ? `?${query}` : ''}`));
     },
-    createChannelPost: (_projectId, channelId, payload) => request(g(`/channels/${seg(channelId)}/posts`), { body: payload, method: 'POST' }),
+    createChannelPost: async (_projectId, channelId, payload) => request(g(`/channels/${seg(channelId)}/posts`), { body: await message(payload), method: 'POST' }),
     sendChannelTyping: (_projectId, channelId, payload) => request(g(`/channels/${seg(channelId)}/typing`), { body: payload, method: 'POST' }),
-    updatePost: (_projectId, postId, payload) => request(g(`/posts/${seg(postId)}`), { body: payload, method: 'PATCH' }),
+    updatePost: async (_projectId, postId, payload) => request(g(`/posts/${seg(postId)}`), { body: await message(payload), method: 'PATCH' }),
     deletePost: (_projectId, postId) => request(g(`/posts/${seg(postId)}`), { method: 'DELETE' }),
     setPostReaction: (_projectId, postId, payload) => request(g(`/posts/${seg(postId)}/reactions`), { body: payload, method: 'PUT' }),
     votePoll: (_projectId, postId, answer) => request(g(`/posts/${seg(postId)}/poll/vote`), { body: { answer }, method: 'PUT' }),
     closePoll: (_projectId, postId) => request(g(`/posts/${seg(postId)}/poll/close`), { body: {}, method: 'POST' }),
     listChannelFolders: (_projectId, channelId) => request(g(`/channels/${seg(channelId)}/folders`)),
     listFileComments: (_projectId, fileId) => request(g(`/files/${seg(fileId)}/comments`)),
-    createFileComment: (_projectId, fileId, payload) => request(g(`/files/${seg(fileId)}/comments`), { body: payload, method: 'POST' }),
+    createFileComment: async (_projectId, fileId, payload) => request(g(`/files/${seg(fileId)}/comments`), { body: await message(payload), method: 'POST' }),
     listFileMentionables: (_projectId, fileId) => request(g(`/files/${seg(fileId)}/mentionables`)),
     setFileEditing: (_projectId, fileId) => request(g(`/files/${seg(fileId)}/editing`), { body: {}, method: 'PUT' }),
     clearFileEditing: (_projectId, fileId) => request(g(`/files/${seg(fileId)}/editing`), { method: 'DELETE' }),
@@ -139,9 +142,10 @@ export function createGuestApi({
     getFiles: (_projectId, target) => request(g(`/channels/${seg(target?.targetId)}/files`)),
     getFileStorage: () => request(g('/file-storage')),
     getFileVersions: (_projectId, fileId) => request(g(`/files/${seg(fileId)}/versions`)),
-    getFileDownloadUrl(_projectId, fileId, { inline = false, version = null } = {}) {
+    getFileDownloadUrl(_projectId, fileId, { inline = false, office = false, version = null } = {}) {
       const search = new URLSearchParams();
-      if (inline) search.set('disposition', 'inline');
+      if (office) search.set('disposition', 'office');
+      else if (inline) search.set('disposition', 'inline');
       if (version) search.set('version', String(version));
       const query = search.toString();
       return request(g(`/files/${seg(fileId)}/download-url${query ? `?${query}` : ''}`));

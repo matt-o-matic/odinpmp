@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { validateMcpPublicUrl } from '../mcp/http.js';
+import { parseNjovuRedirectUris } from '../mcp/client-metadata.js';
 
 const optionalBoolean = z.preprocess((value) => {
   if (value == null || value === '') {
@@ -27,6 +28,8 @@ const envSchema = z
     BACKEND_PUBLIC_URL: z.string().trim().optional(),
     MCP_PUBLIC_URL: z.string().trim().optional(),
     MCP_ALLOWED_ORIGINS: z.string().trim().optional(),
+    // Comma-separated HTTPS callbacks for the built-in Njovu MCP client, besides loopback (docs/mcp.md).
+    MCP_NJOVU_REDIRECT_URIS: z.string().trim().optional(),
     FRONTEND_APP_URL: z.string().trim().default('http://localhost:5173/app'),
     // invoice-gen's address, for links from the Billing panel to it.
     INVOICE_GEN_BASE_URL: z.string().trim().url().optional(),
@@ -304,6 +307,7 @@ export function loadEnv(source = process.env) {
   let backendPublicUrl;
   let mcpPublicUrl = '';
   let mcpAllowedOrigins = [];
+  let mcpNjovuRedirectUris = [];
   try {
     corsAllowedOrigins = parseAllowedOrigins(parsed.data.CORS_ALLOWED_ORIGINS, parsed.data.FRONTEND_APP_URL);
     const defaultBackendUrl = parsed.data.NODE_ENV === 'production'
@@ -323,6 +327,7 @@ export function loadEnv(source = process.env) {
       mcpPublicUrl = mcpUrl.href;
       mcpAllowedOrigins = parseAllowedOrigins(parsed.data.MCP_ALLOWED_ORIGINS, parsed.data.FRONTEND_APP_URL);
     }
+    mcpNjovuRedirectUris = parseNjovuRedirectUris(parsed.data.MCP_NJOVU_REDIRECT_URIS ?? '');
   } catch (error) {
     throw error instanceof Error ? error : new Error('Invalid environment configuration. CORS_ALLOWED_ORIGINS is invalid.');
   }
@@ -342,6 +347,7 @@ export function loadEnv(source = process.env) {
     backendPublicUrl,
     mcpPublicUrl,
     mcpAllowedOrigins,
+    mcpNjovuRedirectUris,
     databaseUrl: parsed.data.DATABASE_URL ?? '',
     jwtIssuer: parsed.data.JWT_ISSUER,
     jwtSecret: parsed.data.JWT_SECRET,

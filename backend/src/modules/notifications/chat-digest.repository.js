@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { NOTIFICATION_COLUMNS, iso, notificationFromRow } from './notification-rows.js';
+import { NOTIFICATION_COLUMNS, UNSEEN_DELAY_MS, iso, notificationFromRow } from './notification-rows.js';
 
 // The rolled-up chat email's durable state, on the notifications themselves and
 // chat_digest_deliveries (migration 0102). It mirrors
@@ -9,8 +9,8 @@ import { NOTIFICATION_COLUMNS, iso, notificationFromRow } from './notification-r
 //
 // - An item is a notification whose digest_state is 'pending', that is still unread, and whose
 //   digest_after (created_at plus the unseen delay) has passed: it has joined the digest.
-// - A person's digest is due once the newest item joined more than the quiet period ago, so
-//   every new item pushes it back (a trailing debounce with no cap).
+// - Ordinary channel posts wait for quiet across watched channels, up to two hours.
+//   Other notifications keep their own schedule. Combine the groups when both are due.
 // - A sender claims the person's delivery row with a token and a lease; each later step is a
 //   compare-and-set on that token, so an owner whose lease expired is fenced out. Nothing is
 //   marked sent unless it was in the email that went out, and the items and the deadline are
@@ -23,14 +23,54 @@ import { NOTIFICATION_COLUMNS, iso, notificationFromRow } from './notification-r
 const time = (value) => (value ? new Date(value).getTime() : 0);
 const recipientKey = ({ principalId, principalType, tenantId }) => JSON.stringify([tenantId, principalType, String(principalId)]);
 const placeholders = (values) => values.map(() => '?').join(', ');
-const newestJoined = (rows) => Math.max(...rows.map((row) => time(row.digestAfter)));
+const CHANNEL_WAIT_MS = 2 * 60 * 60_000 - UNSEEN_DELAY_MS;
 const live = (delivery, now) => Boolean(delivery) && time(delivery.claimedUntil) > time(now);
-const isItem = (row, now) => row.digestState === 'pending' && !row.readAt && row.digestAfter && time(row.digestAfter) <= time(now);
+const isCandidate = (row, now) => row.digestState === 'pending' && !row.readAt && row.digestAfter
+  && (row.kind === 'channel_post' || time(row.digestAfter) <= time(now));
+
+// digestAfter stays tied to the first post of the current batch. updatedAt moves with
+// every post. Keep the same rules in the SQL candidate query and under the send lock.
+function dueItems(items, dueBefore, now) {
+  if (!dueBefore) return items.filter((item) => time(item.digestAfter) <= time(now));
+  const quietBefore = time(dueBefore);
+  let firstJoin = Infinity;
+  let latestPost = 0;
+  let otherQuiet = true;
+  for (const item of items) {
+    if (item.kind === 'channel_post') {
+      firstJoin = Math.min(firstJoin, time(item.digestAfter));
+      latestPost = Math.max(latestPost, time(item.updatedAt));
+    } else {
+      otherQuiet &&= time(item.digestAfter) < quietBefore;
+    }
+  }
+  // A new channel restarts the wait immediately, even before its own unread delay expires.
+  const channelDue = Math.max(firstJoin, latestPost) < quietBefore || firstJoin + CHANNEL_WAIT_MS <= time(now);
+  return items.filter((item) => item.kind === 'channel_post' ? channelDue && time(item.digestAfter) <= time(now) : otherQuiet);
+}
+
+function nextBatchAfter(row, count, preparedAt) {
+  // Only the latest post time survives a collapse. If several arrived during
+  // rendering or delivery, bound the wait from when we read the batch.
+  const first = row.collapseCount === count + 1 ? time(row.updatedAt) : Math.min(time(preparedAt), time(row.updatedAt));
+  return new Date(first + UNSEEN_DELAY_MS);
+}
+
+function stillCurrent(items, sendCounts) {
+  const current = new Map(items.map((row) => [row.id, row]));
+  return [...sendCounts].every(([id, count]) => {
+    const row = current.get(id);
+    if (!row || Number(row.summary.digestBaseCount ?? 0) >= count) return false;
+    // If a channel or direct conversation is still due, send the prepared
+    // posts and leave any newer ones for the next email.
+    return row.collapseCount === count || (row.collapseKey && row.collapseCount > count);
+  });
+}
 
 export function createInMemoryChatDigestMethods({ state }) {
   state.digestDeliveries ??= new Map();
   const clone = (value) => structuredClone(value);
-  const itemsOf = (recipient, now) => state.notifications.filter((row) => recipientKey(row) === recipientKey(recipient) && isItem(row, now));
+  const itemsOf = (recipient, now) => state.notifications.filter((row) => recipientKey(row) === recipientKey(recipient) && isCandidate(row, now));
   const owned = (deliveryId, claimToken) => [...state.digestDeliveries.values()].find((row) => row.id === deliveryId && row.claimToken === claimToken) ?? null;
   const release = (recipient, released) => {
     const reasons = new Map(released.map((entry) => [entry.id, entry.reason]));
@@ -41,27 +81,30 @@ export function createInMemoryChatDigestMethods({ state }) {
 
   return {
     async listDueChatDigests({ dueBefore, limit = 50, now }) {
-      const latest = new Map();
+      const groups = new Map();
       for (const row of state.notifications) {
-        if (!isItem(row, now)) continue;
+        if (!isCandidate(row, now)) continue;
         const key = recipientKey(row);
-        if (!latest.has(key) || time(row.digestAfter) > time(latest.get(key).lastJoinedAt)) {
-          latest.set(key, { lastJoinedAt: row.digestAfter, principalId: row.principalId, principalType: row.principalType, tenantId: row.tenantId });
-        }
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
       }
-      return [...latest.entries()]
-        .filter(([key, entry]) => {
+      return [...groups.entries()]
+        .filter(([key, rows]) => {
           const delivery = state.digestDeliveries.get(key);
           const waiting = delivery && (time(delivery.claimedUntil) > time(now) || time(delivery.nextAttemptAt) > time(now));
-          return !waiting && time(entry.lastJoinedAt) < time(dueBefore);
+          return !waiting && dueItems(rows, dueBefore, now).length;
         })
-        .map(([, entry]) => entry)
+        .map(([, rows]) => {
+          const { principalId, principalType, tenantId } = rows[0];
+          const lastJoinedAt = rows.reduce((last, row) => row.digestAfter > last ? row.digestAfter : last, '');
+          return { lastJoinedAt, principalId, principalType, tenantId };
+        })
         .sort((left, right) => time(left.lastJoinedAt) - time(right.lastJoinedAt))
         .slice(0, limit);
     },
 
-    async listChatDigestItems({ now, ...recipient }) {
-      return itemsOf(recipient, now).map(clone).sort((left, right) => time(left.createdAt) - time(right.createdAt));
+    async listChatDigestItems({ dueBefore, now, ...recipient }) {
+      return dueItems(itemsOf(recipient, now), dueBefore, now).map(clone).sort((left, right) => time(left.createdAt) - time(right.createdAt));
     },
 
     async claimChatDigest({ dueBefore, leaseUntil, now, ...recipient }) {
@@ -71,7 +114,7 @@ export function createInMemoryChatDigestMethods({ state }) {
         state.digestDeliveries.delete(key);
         return null;
       }
-      if (newestJoined(items) >= time(dueBefore)) return null;
+      if (!dueItems(items, dueBefore, now).length) return null;
       const existing = state.digestDeliveries.get(key);
       if (existing && (time(existing.claimedUntil) > time(now) || time(existing.nextAttemptAt) > time(now))) return null;
       const claimToken = randomUUID();
@@ -82,26 +125,33 @@ export function createInMemoryChatDigestMethods({ state }) {
       return { attempts: row.attempts, claimToken, deliveryId: row.id, interruptedSend };
     },
 
-    async beginChatDigestSend({ claimToken, deliveryId, dueBefore, leaseUntil, now, sendIds, ...recipient }) {
+    async beginChatDigestSend({ claimToken, deliveryId, dueBefore, leaseUntil, now, preparedAt = now, sendCounts, ...recipient }) {
       const delivery = owned(deliveryId, claimToken);
       if (!live(delivery, now)) return { ok: false, reason: 'fenced' };
-      const items = itemsOf(recipient, now);
+      const items = itemsOf(recipient, preparedAt);
       const stop = (reason) => {
         Object.assign(delivery, { claimedUntil: null, claimToken: null });
         return { ok: false, reason };
       };
-      if (!items.length || newestJoined(items) >= time(dueBefore)) return stop('not-due');
-      const current = new Set(items.map((row) => row.id));
-      if (sendIds.some((id) => !current.has(id))) return stop('changed');
+      const due = dueItems(items, dueBefore, preparedAt);
+      if (!due.length) return stop('not-due');
+      if (!stillCurrent(due, sendCounts)) return stop('changed');
       Object.assign(delivery, { claimedUntil: iso(leaseUntil), sendStartedAt: iso(now) });
       return { ok: true };
     },
 
-    async completeChatDigestSend({ claimToken, deliveryId, now, released = [], sentIds = [], ...recipient }) {
-      const sent = new Set(sentIds);
+    async completeChatDigestSend({ claimToken, deliveryId, now, preparedAt, released = [], sendCounts, ...recipient }) {
       // Marked even if this owner was fenced meanwhile: the email went out.
       for (const row of state.notifications) {
-        if (recipientKey(row) === recipientKey(recipient) && sent.has(row.id) && row.digestState === 'pending') Object.assign(row, { digestDeliveryId: deliveryId, digestError: '', digestSentAt: iso(now), digestState: 'sent' });
+        if (recipientKey(row) !== recipientKey(recipient) || !isCandidate(row, now)) continue;
+        const count = sendCounts.get(row.id);
+        if (!count || count <= Number(row.summary.digestBaseCount ?? 0)) continue;
+        Object.assign(row, { digestDeliveryId: deliveryId, digestError: '', digestSentAt: iso(now) });
+        if (row.collapseCount === count) row.digestState = 'sent';
+        else {
+          row.summary.digestBaseCount = count;
+          row.digestAfter = iso(nextBatchAfter(row, count, preparedAt));
+        }
       }
       const delivery = owned(deliveryId, claimToken);
       if (live(delivery, now)) release(recipient, released);
@@ -166,7 +216,7 @@ async function withTransaction(pool, handler) {
 export function createMysqlChatDigestMethods({ pool }) {
   const where = 'tenant_id = ? AND principal_type = ? AND principal_id = ?';
   const args = ({ principalId, principalType, tenantId }) => [tenantId, principalType, String(principalId)];
-  const itemWhere = `${where} AND digest_state = 'pending' AND read_at IS NULL AND digest_after IS NOT NULL AND digest_after <= ?`;
+  const itemWhere = `${where} AND digest_state = 'pending' AND read_at IS NULL AND digest_after IS NOT NULL AND (kind = 'channel_post' OR digest_after <= ?)`;
   const fromRow = (rows) => rows.map(notificationFromRow);
 
   async function lockItems(connection, recipient, now) {
@@ -190,20 +240,23 @@ export function createMysqlChatDigestMethods({ pool }) {
         `SELECT n.tenant_id AS tenantId, n.principal_type AS principalType, n.principal_id AS principalId, MAX(n.digest_after) AS lastJoinedAt
           FROM notifications n
           LEFT JOIN chat_digest_deliveries d ON d.tenant_id = n.tenant_id AND d.principal_type = n.principal_type AND d.principal_id = n.principal_id
-          WHERE n.digest_state = 'pending' AND n.read_at IS NULL AND n.digest_after IS NOT NULL AND n.digest_after <= ?
+          WHERE n.digest_state = 'pending' AND n.read_at IS NULL AND n.digest_after IS NOT NULL AND (n.kind = 'channel_post' OR n.digest_after <= ?)
             AND (d.id IS NULL OR ((d.claimed_until IS NULL OR d.claimed_until <= ?) AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)))
           GROUP BY n.tenant_id, n.principal_type, n.principal_id
-          HAVING MAX(n.digest_after) < ?
+          HAVING MAX(CASE WHEN n.kind <> 'channel_post' THEN n.digest_after END) < ?
+              OR GREATEST(MIN(CASE WHEN n.kind = 'channel_post' THEN n.digest_after END),
+                          MAX(CASE WHEN n.kind = 'channel_post' THEN n.updated_at END)) < ?
+              OR MIN(CASE WHEN n.kind = 'channel_post' THEN n.digest_after END) <= ?
           ORDER BY lastJoinedAt
           LIMIT ${bounded}`,
-        [new Date(now), new Date(now), new Date(now), new Date(dueBefore)],
+        [new Date(now), new Date(now), new Date(now), new Date(dueBefore), new Date(dueBefore), new Date(time(now) - CHANNEL_WAIT_MS)],
       );
       return rows.map((row) => ({ ...row, lastJoinedAt: iso(row.lastJoinedAt) }));
     },
 
-    async listChatDigestItems({ now, ...recipient }) {
+    async listChatDigestItems({ dueBefore, now, ...recipient }) {
       const [rows] = await pool.execute(`SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE ${itemWhere} ORDER BY created_at, id`, [...args(recipient), new Date(now)]);
-      return fromRow(rows);
+      return dueItems(fromRow(rows), dueBefore, now);
     },
 
     async claimChatDigest({ dueBefore, leaseUntil, now, ...recipient }) {
@@ -213,7 +266,7 @@ export function createMysqlChatDigestMethods({ pool }) {
           await connection.execute(`DELETE FROM chat_digest_deliveries WHERE ${where}`, args(recipient));
           return null;
         }
-        if (newestJoined(items) >= time(dueBefore)) return null;
+        if (!dueItems(items, dueBefore, now).length) return null;
         const [existingRows] = await connection.execute(`SELECT ${DELIVERY_COLUMNS} FROM chat_digest_deliveries WHERE ${where} FOR UPDATE`, args(recipient));
         const existing = existingRows[0] ?? null;
         if (existing && (time(existing.claimedUntil) > time(now) || time(existing.nextAttemptAt) > time(now))) return null;
@@ -237,25 +290,41 @@ export function createMysqlChatDigestMethods({ pool }) {
       });
     },
 
-    async beginChatDigestSend({ claimToken, deliveryId, dueBefore, leaseUntil, now, sendIds, ...recipient }) {
+    async beginChatDigestSend({ claimToken, deliveryId, dueBefore, leaseUntil, now, preparedAt = now, sendCounts, ...recipient }) {
       return withTransaction(pool, async (connection) => {
-        const items = await lockItems(connection, recipient, now);
+        const items = await lockItems(connection, recipient, preparedAt);
         const delivery = await lockDelivery(connection, deliveryId);
         if (!delivery || delivery.claimToken !== claimToken || !live(delivery, now)) return { ok: false, reason: 'fenced' };
         const stop = async (reason) => {
           await connection.execute('UPDATE chat_digest_deliveries SET claim_token = NULL, claimed_until = NULL, updated_at = ? WHERE id = ? AND claim_token = ?', [new Date(now), deliveryId, claimToken]);
           return { ok: false, reason };
         };
-        if (!items.length || newestJoined(items) >= time(dueBefore)) return stop('not-due');
-        const current = new Set(items.map((row) => row.id));
-        if (sendIds.some((id) => !current.has(id))) return stop('changed');
+        const due = dueItems(items, dueBefore, preparedAt);
+        if (!due.length) return stop('not-due');
+        if (!stillCurrent(due, sendCounts)) return stop('changed');
         await connection.execute('UPDATE chat_digest_deliveries SET claimed_until = ?, send_started_at = ?, updated_at = ? WHERE id = ? AND claim_token = ?', [new Date(leaseUntil), new Date(now), new Date(now), deliveryId, claimToken]);
         return { ok: true };
       });
     },
 
-    async completeChatDigestSend({ claimToken, deliveryId, now, released = [], sentIds = [], ...recipient }) {
+    async completeChatDigestSend({ claimToken, deliveryId, now, preparedAt, released = [], sendCounts, ...recipient }) {
       await withTransaction(pool, async (connection) => {
+        const sentIds = [];
+        for (const row of await lockItems(connection, recipient, now)) {
+          const count = sendCounts.get(row.id);
+          if (!count || count <= Number(row.summary.digestBaseCount ?? 0)) continue;
+          if (row.collapseCount === count) {
+            sentIds.push(row.id);
+            continue;
+          }
+          // A post arrived while SMTP was sending. Only acknowledge the posts in the email.
+          await connection.execute(
+            `UPDATE notifications SET summary_json = JSON_SET(summary_json, '$.digestBaseCount', CAST(? AS UNSIGNED)),
+               digest_after = ?, digest_sent_at = ?, digest_delivery_id = ?, digest_error = ''
+             WHERE ${where} AND id = ?`,
+            [count, nextBatchAfter(row, count, preparedAt), new Date(now), deliveryId, ...args(recipient), row.id],
+          );
+        }
         if (sentIds.length) {
           // Marked even if this owner was fenced meanwhile: the email went out.
           await connection.execute(

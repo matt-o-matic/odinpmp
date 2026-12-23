@@ -8,6 +8,8 @@ import { NOTIFICATION_LEVEL_OPTIONS, levelOption } from '../../lib/notifications
 // posts, mentions only, or off. The choice applies at once.
 const props = defineProps({
   channel: { required: true, type: Object },
+  // The bell alone, with its level in the tip and the label (the channel header).
+  compact: { default: false, type: Boolean },
   projectId: { required: true, type: String },
   token: { default: '', type: String },
 });
@@ -38,14 +40,15 @@ async function choose(level) {
   <div class="dropdown channel-level">
     <button
       :id="`${uid}-toggle`"
-      class="ghost-button ghost-button--compact channel-level__toggle"
+      :class="compact ? 'channel-level__icon icon-tip-host' : 'ghost-button ghost-button--compact channel-level__toggle'"
       type="button"
       data-bs-toggle="dropdown"
       aria-expanded="false"
       :aria-label="`Notifications for #${channel.name}: ${shown.short}`"
       :disabled="busy"
     >
-      <i :class="['bi', shown.icon]" aria-hidden="true"></i> {{ shown.short }}
+      <i :class="['bi', shown.icon]" aria-hidden="true"></i><template v-if="!compact"> {{ shown.short }}</template>
+      <span v-if="compact" class="icon-tip icon-tip--below" aria-hidden="true">Notifications: {{ shown.short }}</span>
     </button>
     <ul class="dropdown-menu dropdown-menu-end channel-level__menu" role="menu" :aria-labelledby="`${uid}-toggle`">
       <li v-for="option in NOTIFICATION_LEVEL_OPTIONS" :key="option.level" role="none">
@@ -65,6 +68,29 @@ async function choose(level) {
 <style scoped>
 .channel-level__toggle {
   min-height: 2.75rem;
+}
+
+.channel-level__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 1.05rem;
+}
+
+.channel-level__icon:hover:not(:disabled),
+.channel-level__icon[aria-expanded="true"] {
+  background: var(--surface-soft);
+  color: var(--ink);
+}
+
+.channel-level__icon:focus-visible {
+  outline: 0.18rem solid var(--accent);
+  outline-offset: 0.1rem;
 }
 
 .channel-level__menu {

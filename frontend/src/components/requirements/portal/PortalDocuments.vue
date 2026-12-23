@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 
+import { browserOffice, downloadFile, portalFileApi, vFileActions } from '../../../lib/projects/file-actions.js';
+import FilePreviewDialog from '../../projects/FilePreviewDialog.vue';
 import { apiClient } from '../../../lib/auth/index.js';
 import { canPreviewFile, fileDateLabel, fileSizeLabel, openFile, saveBlob } from '../../../lib/projects/project-files.js';
 import { signingKindLabel, signingProgressLabel, signingStatus, signingTimeLabel } from '../../../lib/projects/project-signing.js';
@@ -17,6 +19,8 @@ const data = ref(null);
 const loading = ref(true);
 const error = ref('');
 const busyId = ref('');
+const preview = ref(null);
+const fileApi = computed(() => portalFileApi(apiClient, token.value));
 
 const homeLink = computed(() => ({ name: 'requirements-portal', params: { token: token.value } }));
 const requestsById = computed(() => new Map((data.value?.requests ?? []).map((request) => [request.id, request])));
@@ -45,6 +49,10 @@ async function download(document) {
   busyId.value = document.id;
   error.value = '';
   try {
+    if (preview.value) {
+      await downloadFile({ api: fileApi.value, file: document });
+      return;
+    }
     const { blob } = await apiClient.getRequirementsPortalDocumentContent(token.value, document.id, { download: true });
     saveBlob(blob, document.fileName);
   } catch (downloadError) {
@@ -73,7 +81,11 @@ function signerLine(signer) {
   return `${signer.name}: not signed yet`;
 }
 
-watch(token, load, { immediate: true });
+watch(token, () => {
+  preview.value = null;
+  data.value = null;
+  void load();
+}, { immediate: true });
 watch(() => portal.value?.project?.name, (name) => {
   if (typeof document !== 'undefined' && name) document.title = `${name} · Documents`;
 }, { immediate: true });
@@ -103,7 +115,7 @@ watch(() => portal.value?.project?.name, (name) => {
       <ul v-else class="pd-list">
         <li v-for="document in documents" :key="document.id" class="pd-item">
           <div class="pd-item__main">
-            <strong class="pd-item__name">{{ document.fileName }}</strong>
+            <strong v-file-actions="{ api: fileApi, file: document }" class="pd-item__name">{{ document.fileName }}</strong>
             <span class="rq-xs rq-muted">Version {{ document.version }} · {{ fileSizeLabel(document.fileSize) }} · {{ fileDateLabel(document.updatedAt) }}</span>
             <span v-if="document.description && document.description !== document.fileName" class="rq-small">{{ document.description }}</span>
             <ul v-if="documentRequests(document).length" class="pd-history" aria-label="Signature history">
@@ -119,7 +131,10 @@ watch(() => portal.value?.project?.name, (name) => {
             <button class="ghost-button pd-button" type="button" :disabled="busyId === document.id" @click="download(document)">
               <i class="bi bi-download" aria-hidden="true"></i> Download<span class="visually-hidden"> {{ document.fileName }}</span>
             </button>
-            <button v-if="canPreviewFile(document)" class="ghost-button pd-button" type="button" :disabled="busyId === document.id" @click="open(document)">
+            <button v-if="browserOffice(document)" class="ghost-button pd-button" type="button" @click="preview = document">
+              <i class="bi bi-eye" aria-hidden="true"></i> Preview<span class="visually-hidden"> {{ document.fileName }}</span>
+            </button>
+            <button v-else-if="canPreviewFile(document)" class="ghost-button pd-button" type="button" :disabled="busyId === document.id" @click="open(document)">
               <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> Open<span class="visually-hidden"> {{ document.fileName }}</span>
             </button>
           </div>
@@ -127,6 +142,7 @@ watch(() => portal.value?.project?.name, (name) => {
       </ul>
     </section>
 
+    <FilePreviewDialog v-if="preview" open :api="fileApi" :file="preview" :busy="Boolean(busyId)" :download-error="error" @close="preview = null" @download="download" />
     <section v-if="signoffs.length" class="rq-panel rq-stack rq-stack--sm" aria-labelledby="pd-signoffs">
       <h2 id="pd-signoffs" class="rq-eyebrow">Sign-offs</h2>
       <ul class="pd-list">

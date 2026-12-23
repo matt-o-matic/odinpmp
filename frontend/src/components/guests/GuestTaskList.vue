@@ -2,10 +2,12 @@
 import { computed, reactive, ref, watch } from 'vue';
 
 import { guestApi } from '../../lib/guests/guest-client.js';
+import { vFileActions } from '../../lib/projects/file-actions.js';
 import { guestStatusOptions, guestTaskErrorMessage, guestTaskMeta, sortGuestTasks } from '../../lib/guests/guest-tasks.js';
 import { sendLargeUpload } from '../../lib/projects/large-upload.js';
 import { formatDateTime } from '../../lib/requirements/requirements-time.js';
 import { sanitizeClientRichHtml } from '../../lib/rich-content/html.js';
+import MessageContent from '../rich-content/MessageContent.vue';
 
 // A guest's pursuit tasks on one engagement (guest-tasks.js on the server). One task opens at a
 // time; on their own task the guest changes its status, comments and attaches files. With
@@ -166,7 +168,7 @@ async function download(file) {
               <li v-for="entry in detail.comments" :key="entry.id">
                 <span class="rq-small"><strong>{{ entry.authorName || 'Someone' }}</strong> · {{ formatDateTime(entry.createdAt) }}</span>
                 <!-- Sanitised on the server (LINK_COMMENT_HTML) and again here. -->
-                <div class="guest-tasks__comment-body" v-html="sanitizeClientRichHtml(entry.html)"></div>
+                <MessageContent class="guest-tasks__comment-body" :html="sanitizeClientRichHtml(entry.html)" />
               </li>
             </ul>
             <form v-if="canComment" class="guest-tasks__comment-form" @submit.prevent="postComment">
@@ -181,9 +183,10 @@ async function download(file) {
             <p v-if="!detail.loading && !detail.files.length" class="rq-small rq-muted mb-0">No files yet.</p>
             <ul v-else class="guest-tasks__files">
               <li v-for="file in detail.files" :key="file.id">
-                <button class="ghost-button ghost-button--compact" type="button" @click="download(file)">
+                <button v-file-actions="{ api: guestApi, file, projectId }" class="ghost-button ghost-button--compact" type="button" @click="download(file)">
                   <i class="bi bi-download" aria-hidden="true"></i> {{ file.fileName }}
                 </button>
+                <button v-file-actions="{ api: guestApi, file, projectId }" type="button" class="message-file-actions bi bi-three-dots" :aria-label="'Actions for ' + file.fileName"></button>
                 <span v-if="file.scanStatus && file.scanStatus !== 'clean'" class="rq-small rq-muted">Scanning</span>
               </li>
             </ul>

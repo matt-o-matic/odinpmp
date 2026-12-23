@@ -75,7 +75,9 @@ const postUpdateSchema = z.object({ body }).strict();
 // Someone typing in the channel's box (parentId null) or a thread's reply box, or stopping.
 const typingSchema = z.object({ parentId: id.nullable().optional(), typing: z.boolean() }).strict();
 const commentCreateSchema = z.object({
-  body,
+  body: body.optional().default(''),
+  // Files from the project to show with the comment (channels.service.js requireAttachable).
+  fileIds: z.array(id).max(10).optional().default([]),
   parentId: id.nullable().optional(),
   replyToId: id.nullable().optional(),
 }).strict();

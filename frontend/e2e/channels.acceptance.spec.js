@@ -124,7 +124,7 @@ test('a folder is added, opened, and a file uploads into it', async ({ page }) =
   const world = createChannelsWorld();
   const api = await signedIn(page, world);
   await page.goto(`${CHANNELS}?channel=channel-general&tab=files`);
-  await expect(page.getByRole('navigation', { name: 'Folder' })).toContainText('Library');
+  await expect(page.getByRole('navigation', { name: 'Folder' })).toContainText('Files');
 
   await page.getByRole('button', { name: 'New folder' }).click();
   const dialog = page.getByRole('dialog', { name: 'New folder' });
@@ -135,13 +135,13 @@ test('a folder is added, opened, and a file uploads into it', async ({ page }) =
   await expect(page).toHaveURL(/folder=folder-/);
   await expect(page.getByText('No files in this folder yet.')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Upload file' }).click();
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
   const upload = page.getByRole('dialog', { name: 'Upload a file' });
   await upload.getByLabel('File').setInputFiles({ buffer: Buffer.from('Statement of work'), mimeType: 'text/plain', name: 'sow.txt' });
   await upload.getByRole('button', { name: 'Upload file' }).click();
   await expect(page.locator('.project-files__name', { hasText: 'sow.txt' })).toBeVisible();
   expect(world.files[0].folderId).toBe(world.folders[0].id);
-  await page.getByRole('navigation', { name: 'Folder' }).getByRole('button', { name: 'Library' }).click();
+  await page.getByRole('navigation', { name: 'Folder' }).getByRole('button', { name: 'Files' }).click();
   await expect(page.locator('.project-files__name', { hasText: 'sow.txt' })).toHaveCount(0);
   await expectNoSeriousAxe(page);
   api.assertNoUnexpectedRequests();
@@ -152,7 +152,7 @@ test('a file comment shows the version it was made on, and the editing marker sh
   world.files.push({ contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', createdAt: '2026-11-14T09:00:00.000Z', fileName: 'sow.docx', fileSize: 48_000, folderId: null, id: 'file-sow', targetId: 'channel-general', updatedAt: '2026-11-14T10:00:00.000Z', version: 2 });
   await signedIn(page, world);
   await page.goto(`${CHANNELS}?channel=channel-general&tab=files`);
-  await page.getByRole('button', { name: 'Show versions and links for sow.docx' }).click();
+  await page.getByRole('button', { name: 'Show versions, comments and more for sow.docx' }).click();
   const comments = page.getByRole('region', { name: /^Comments/ });
   await expect(comments.getByText('No comments yet.')).toBeVisible();
   await comments.getByRole('textbox', { name: 'Comment on sow.docx' }).click();

@@ -174,6 +174,23 @@ test('request timeouts surface as 408 ApiError responses', async () => {
   }
 });
 
+test('a link title request can time out while reading the JSON body', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => ({
+    ok: true,
+    status: 200,
+    json: () => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve({ titles: ['Late'] }), 250);
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }, { once: true });
+    }),
+  }));
+  const client = createApiClient({ baseUrl: 'http://localhost:3001' });
+  await assert.rejects(client.resolveLinkTitles(['https://docs.example/'], { web: true, timeoutMs: 20 }),
+    (error) => error instanceof ApiError && error.status === 408);
+});
+
 test('project archive client methods call the archive endpoints', async () => {
   const previousFetch = globalThis.fetch;
   const calls = [];

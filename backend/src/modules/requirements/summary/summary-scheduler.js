@@ -4,7 +4,9 @@
 //   - at most one run per scope is in flight; requests that arrive meanwhile coalesce into
 //     one follow-up run;
 //   - a failed run is retried with backoff, up to `maxAttempts` runs per trigger. New
-//     activity resets the count.
+//     activity resets the count;
+//   - `onSettled(job, result)` runs after each run, once the scope's pending state is
+//     up to date.
 // The clock and timers are injectable so tests control time.
 
 const DEFAULT_TIMERS = Object.freeze({
@@ -32,6 +34,7 @@ export function createSummaryScheduler({
   maxWaitMs = 120_000,
   now = () => Date.now(),
   onError = null,
+  onSettled = null,
   retryDelaysMs = [30_000, 120_000],
   run,
   timers = DEFAULT_TIMERS,
@@ -112,6 +115,15 @@ export function createSummaryScheduler({
       } else {
         entry.attempt = 1;
         releaseIfIdle(key, entry);
+      }
+      // After the bookkeeping above, so a reader reacting to it sees the scope's real
+      // pending state (idle, or a retry or follow-up run scheduled).
+      if (onSettled) {
+        try {
+          await onSettled(entry.job, result);
+        } catch (error) {
+          onError?.(error, entry.job);
+        }
       }
       return result;
     })();

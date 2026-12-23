@@ -67,12 +67,15 @@ function serializeError(error) {
 }
 
 // Public routes whose only credential is the URL segment right after their mount path
-// (app.js): the client portal, single-use package upload URLs, clarification links,
+// (app.js): task access links, the client portal, single-use package upload URLs, clarification links,
 // and ticket intake links. Request logs redact that segment by position, however it is spelled, and any
 // parameter or query value equal to it. Working from the URL alone also covers requests
 // that fail before any router runs, such as a malformed JSON body. The app's Apache vhost
 // keeps the same URLs out of its access log.
 const CREDENTIAL_MOUNTS = Object.freeze([
+  ['api', 'file-transfers', 'files'],
+  ['api', 'file-transfers', 'parts'],
+  ['api', 'public', 'access'],
   ['api', 'public', 'requirements'],
   ['api', 'public', 'requirements-uploads'],
   ['api', 'public', 'clarifications'],

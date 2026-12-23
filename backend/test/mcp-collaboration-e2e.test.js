@@ -214,13 +214,14 @@ test('OAuth MCP clients manage clarification owners, stakeholder invitations and
   const reader = await env.connect('admin', ['projects.read']);
   const otherOnly = await env.connect('admin', ['projects.read', 'projects.write'], [OTHER_PROJECT_ID]);
 
-  await t.test('discovery lists 151 tools with the new tools\' OAuth scopes', async () => {
+  await t.test('discovery lists 154 tools with the new tools\' OAuth scopes', async () => {
     const { tools } = await admin.client.listTools({}, { timeout: 10_000 });
-    assert.equal(tools.length, 151);
+    assert.equal(tools.length, 154);
     const scopes = Object.fromEntries(tools.filter((tool) => /clarification|stakeholder|member/.test(tool.name)).map((tool) => [tool.name, tool._meta.securitySchemes[0].scopes.join(' ')]));
     assert.deepEqual(scopes, {
       odin_add_stakeholder: 'projects.read projects.write',
       odin_assign_clarification: 'projects.read projects.write',
+      odin_assign_clarifications: 'projects.read projects.write',
       odin_extend_stakeholder_link: 'projects.read projects.write',
       odin_get_clarification: 'projects.read',
       odin_list_clarifications: 'projects.read',
@@ -228,6 +229,7 @@ test('OAuth MCP clients manage clarification owners, stakeholder invitations and
       odin_list_stakeholder_links: 'projects.read',
       odin_list_stakeholders: 'projects.read',
       odin_preview_clarification_assignment: 'projects.read',
+      odin_preview_clarification_assignments: 'projects.read',
       odin_preview_stakeholder_invitation: 'projects.read',
       odin_revoke_stakeholder_link: 'projects.read projects.write',
       odin_send_stakeholder_invitation: 'projects.read projects.write',
@@ -535,6 +537,38 @@ test('OAuth MCP clients manage clarification owners, stakeholder invitations and
     }
     const stored = await env.send(topic, { token: env.sessions.admin });
     assert.deepEqual([stored.body.topic.status, stored.body.topic.prompt], ['open', 'Where should the price first appear?']);
+  });
+
+  await t.test('several clarifications in one call: one preview, one approval, nothing saved until every entry is valid and confirmed', async () => {
+    const batch = {
+      assignments: [
+        { clarificationId: 'topic-price', required: [{ actorId: uma.id, actorType: 'stakeholder' }] },
+        { clarificationId: 'topic-sync', owner: { actorId: sam.id, actorType: 'stakeholder' }, alsoInvolve: [{ actorId: uma.id, actorType: 'stakeholder' }] },
+      ],
+      projectId: PROJECT_ID,
+    };
+    const ownerBefore = (await member.ok('odin_get_clarification', { clarificationId: 'topic-sync', projectId: PROJECT_ID })).clarification.owner;
+    const preview = await member.ok('odin_preview_clarification_assignments', batch);
+    assert.equal(preview.changedCount, 2);
+    assert.deepEqual([...preview.confirmInvitationEmails].sort(), [sam.id, uma.id].sort(), 'each stakeholder once, across the batch');
+    assert.deepEqual(preview.clarifications.map((entry) => entry.clarificationId), ['topic-price', 'topic-sync']);
+
+    const refused = await member.fails('odin_assign_clarifications', { ...batch, confirmInvitationEmails: [uma.id] }, 'invitation_confirmation_required', 409);
+    assert.deepEqual([...refused.details.confirmInvitationEmails].sort(), [sam.id, uma.id].sort());
+    await member.fails('odin_assign_clarifications', { ...batch, assignments: [...batch.assignments, { clarificationId: 'topic-sync', owner: null }] }, 'invalid_assignment', 400);
+    await member.fails('odin_assign_clarifications', { ...batch, assignments: [batch.assignments[0], { clarificationId: 'topic-sync', owner: { actorId: 'stakeholder-unknown', actorType: 'stakeholder' } }], confirmInvitationEmails: [uma.id] }, 'invalid_assignment', 400);
+    assert.deepEqual((await member.ok('odin_get_clarification', { clarificationId: 'topic-sync', projectId: PROJECT_ID })).clarification.owner, ownerBefore, 'a refused batch saves nothing');
+
+    const saved = await member.ok('odin_assign_clarifications', { ...batch, confirmInvitationEmails: preview.confirmInvitationEmails });
+    assert.deepEqual([saved.ok, saved.saved, saved.notSaved], [true, 2, 0]);
+    assert.equal((await member.ok('odin_get_clarification', { clarificationId: 'topic-sync', projectId: PROJECT_ID })).clarification.owner.actorId, sam.id);
+    const before = queued().length;
+    await env.deliver();
+    const delivered = queued().slice(before);
+    assert.ok(delivered.includes('sam@client.example'), 'Sam is told about the clarification she now owns');
+    assert.equal(new Set(delivered).size, delivered.length, 'never more than one digest per stakeholder for the batch');
+    const again = await member.ok('odin_assign_clarifications', { ...batch, confirmInvitationEmails: [] });
+    assert.deepEqual([again.saved, again.unchanged], [0, 2], 'an unchanged batch saves nothing');
   });
 
   await t.test('no tool result carried a stakeholder, invitation or reply token, or a portal link', async () => {

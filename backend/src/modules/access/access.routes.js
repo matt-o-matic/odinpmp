@@ -2,9 +2,11 @@ import { Router } from 'express';
 
 import { getRequestIp } from '../../lib/http/request-meta.js';
 import { createRequirementsPublicRateLimiter } from '../requirements/requirements-rate-limit.js';
+import { createTaskCommentForToken, listTaskMentionablesForToken } from './access-comments.js';
 import { hashAccessToken } from './access-links.js';
 import {
   accessCommentSchema,
+  accessResumeSchema,
   accessTaskCreateSchema,
   accessTaskPatchSchema,
   accessTimeCreateSchema,
@@ -12,15 +14,16 @@ import {
 } from './access.schema.js';
 import {
   accessServiceDeps,
-  createTaskCommentForToken,
   createTaskForToken,
   deleteTimeEntryForToken,
+  describeRememberedLinks,
   getAccessHubForToken,
   getTaskBoardForToken,
   listTaskCommentsForToken,
   listTaskTimeForToken,
   logTaskTimeForToken,
   openRequirementsForToken,
+  resolveAccessToken,
   updateTaskForToken,
 } from './access.service.js';
 
@@ -48,6 +51,7 @@ export function createPublicAccessRouter(deps) {
     const result = limiter.check({
       ipAddress: getRequestIp(request),
       linkKey: hashAccessToken(request.params.token),
+      path: request.path,
       write: !['GET', 'HEAD', 'OPTIONS'].includes(request.method),
     });
     response.setHeader('Cache-Control', 'no-store');
@@ -67,6 +71,10 @@ export function createPublicAccessRouter(deps) {
   const project = (request) => request.params.projectId;
 
   router.get('/:token', handle((request) => getAccessHubForToken(svc, { token: token(request) })));
+  router.post('/:token/link-titles', handle(async (request) => {
+    const { link, tenantId } = await resolveAccessToken(svc, { token: token(request), touch: false });
+    return deps.resolveLinkTitles(request.body, { reader: `access:${link.id}`, tenantId });
+  }));
   router.post('/:token/projects/:projectId/requirements', handle((request) => openRequirementsForToken(svc, {
     projectId: project(request), token: token(request),
   }), 201));
@@ -80,6 +88,9 @@ export function createPublicAccessRouter(deps) {
     input: accessTaskCreateSchema.parse(request.body ?? {}), projectId: project(request), storyId: request.params.storyId, token: token(request),
   }), 201));
   router.get('/:token/projects/:projectId/tasks/:taskId/comments', handle((request) => listTaskCommentsForToken(svc, {
+    projectId: project(request), taskId: request.params.taskId, token: token(request),
+  })));
+  router.get('/:token/projects/:projectId/tasks/:taskId/mentionables', handle((request) => listTaskMentionablesForToken(svc, {
     projectId: project(request), taskId: request.params.taskId, token: token(request),
   })));
   router.post('/:token/projects/:projectId/tasks/:taskId/comments', handle((request) => createTaskCommentForToken(svc, {
@@ -96,5 +107,27 @@ export function createPublicAccessRouter(deps) {
     projectId: project(request), token: token(request),
   })));
 
+  return router;
+}
+
+/**
+ * Mounted at /api/public/access-resume: the sign-in page asks which of the links this browser
+ * remembers still work. Rate limited per IP with the link routes' limiter.
+ */
+export function createPublicAccessResumeRouter(deps) {
+  const router = Router();
+  const svc = accessServiceDeps(deps);
+  const limiter = deps.accessResumeRateLimiter ?? createRequirementsPublicRateLimiter();
+  router.post('/', (request, response, next) => {
+    const ipAddress = getRequestIp(request);
+    const result = limiter.check({ ipAddress, linkKey: `resume:${ipAddress}`, write: false });
+    response.setHeader('Cache-Control', 'no-store');
+    if (!result.allowed) {
+      response.setHeader('Retry-After', String(result.retryAfterSeconds));
+      response.status(429).json({ details: { code: 'rate_limited', retryAfterSeconds: result.retryAfterSeconds }, error: 'rate_limited', ok: false });
+      return;
+    }
+    next();
+  }, handle((request) => describeRememberedLinks(svc, accessResumeSchema.parse(request.body ?? {}))));
   return router;
 }

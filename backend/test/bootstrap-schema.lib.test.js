@@ -327,6 +327,12 @@ test('bootstrapMysqlSchema runs the schema ensure steps in canonical order', asy
     ensureEmailChangeSchema: async (value) => {
       calls.push(['emailChange', value]);
     },
+    ensurePasswordResetSchema: async (value) => {
+      calls.push(['passwordReset', value]);
+    },
+    ensureChatUploadsSchema: async (value) => {
+      calls.push(['chatUploads', value]);
+    },
     runMigrations: async ({ executor: actualExecutor, migrations }) => {
       assert.equal(actualExecutor, executor);
       for (const migration of migrations) await migration.up(executor);
@@ -444,6 +450,8 @@ test('bootstrapMysqlSchema runs the schema ensure steps in canonical order', asy
       'polls',
       'semanticSearch',
       'emailChange',
+      'passwordReset',
+      'chatUploads',
     ],
   );
   assert.ok(calls.every(([, value]) => value === executor));

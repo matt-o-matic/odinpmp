@@ -16,22 +16,20 @@ import {
   commentVoteSchema,
 } from './comments.schema.js';
 
-export function createCommentsRouter({
-  authRepository,
-  projectRepository,
-  tokenService,
-}) {
+export function createCommentsRouter(deps) {
+  const { authRepository, projectRepository, tokenService } = deps;
   const router = Router();
   const requireAuth = createAuthMiddleware({ authRepository, tokenService, allowMcp: true });
 
   router.get('/api/projects/:projectId/mentionables', requireAuth, async (request, response, next) => {
     try {
-      const query = typeof request.query.query === 'string' ? request.query.query : '';
+      const text = (name) => (typeof request.query[name] === 'string' ? request.query[name] : '');
       const result = await listMentionablesForUser(
         request.auth.user,
         request.params.projectId,
-        query,
+        text('query'),
         projectRepository,
+        { deps, targetId: text('targetId'), targetType: text('targetType') },
       );
       response.status(200).json(result);
     } catch (error) {
@@ -62,6 +60,7 @@ export function createCommentsRouter({
         request.params.projectId,
         payload,
         projectRepository,
+        deps,
       );
       response.status(201).json(result);
     } catch (error) {
@@ -78,6 +77,7 @@ export function createCommentsRouter({
         request.params.commentId,
         payload,
         projectRepository,
+        deps,
       );
       response.status(200).json(result);
     } catch (error) {

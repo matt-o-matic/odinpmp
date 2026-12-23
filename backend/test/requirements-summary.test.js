@@ -448,6 +448,8 @@ test('the OpenAI provider uses the requirementsSummary capability, structured ou
   assert.equal(requests[0].model, 'gpt-6-luna');
   assert.equal(requests[0].instructions, requirementsSummaryInstructions);
   assert.equal(requests[0].text.format.name, 'requirements_summary');
+  // Reasoning shares this limit; at max effort a summary needs well over 6000 tokens.
+  assert.equal(requests[0].max_output_tokens, 32_000);
   const input = JSON.parse(requests[0].input[0].content[0].text);
   assert.equal(input.untrustedContent.trust, 'untrusted');
   assert.equal(JSON.stringify({ ...input, untrustedContent: null }).includes(CANARY), false);

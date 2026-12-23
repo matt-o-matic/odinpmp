@@ -7,7 +7,7 @@ import ChatPaneHeader from '../../components/chat/ChatPaneHeader.vue';
 import { useChatShell } from '../../lib/chat/chat-shell.js';
 
 // A channel in Odin Chat: the project's own Channels tab (conversation, files, previews,
-// comments) showing this one channel, with the project it is in above it.
+// comments) showing this one channel, with the project it is in beside its name.
 const route = useRoute();
 const shell = useChatShell();
 const projectId = computed(() => String(route.params.projectId ?? ''));
@@ -21,9 +21,17 @@ const projectRoute = computed(() => (group.value?.kind === 'engagement'
 
 <template>
   <section class="chat-channel">
-    <ChatPaneHeader :context="group?.name ?? ''" :context-to="group ? projectRoute : null" hide-title :title="channel ? `#${channel.name}` : 'Channel'" />
+    <ChatPaneHeader hide-title :title="channel ? `#${channel.name}` : 'Channel'" />
     <div class="chat-channel__body">
-      <ChannelsWorkspace :key="`${projectId}|${channelId}`" :channel-id="channelId" :project-id="projectId" :project-kind="group?.kind === 'engagement' ? 'engagement' : 'delivery'" @read="shell?.refresh()" />
+      <ChannelsWorkspace
+        :key="`${projectId}|${channelId}`"
+        :channel-id="channelId"
+        :project-id="projectId"
+        :project-kind="group?.kind === 'engagement' ? 'engagement' : 'delivery'"
+        :project-name="group?.name ?? ''"
+        :project-to="group ? projectRoute : null"
+        @read="shell?.refresh()"
+      />
     </div>
   </section>
 </template>

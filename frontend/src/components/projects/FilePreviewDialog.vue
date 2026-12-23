@@ -4,18 +4,21 @@ import { computed, ref, watch } from 'vue';
 import { useChannelApi } from '../../lib/channels/channel-api.js';
 import { onProjectRefresh } from '../../lib/live/live-refresh.js';
 import { loadPreviewText, previewNotice } from '../../lib/projects/file-preview.js';
+import { browserOffice } from '../../lib/projects/file-actions.js';
+import OfficePreview from './OfficePreview.vue';
+import OpenOfficeButton from './OpenOfficeButton.vue';
 import { fileErrorMessage } from '../../lib/projects/project-files.js';
 import RequirementsDialog from '../requirements/RequirementsDialog.vue';
 import RequirementsMarkdown from '../requirements/RequirementsMarkdown.vue';
 
 // The app's API for members; the guest view provides the guest API (lib/channels/channel-api.js).
-const api = useChannelApi();
+const channelApi = useChannelApi();
 
-// One file's current version, shown in a dialog: a PDF (or an Office file's converted PDF), an
-// image, a video, text, or Markdown through the app's sanitized renderer. Office files show
-// "Preparing preview" until the preview worker is done, and the project's live refresh brings the
-// preview in. Download is the dialog's one action; the panel does it.
+// Render Open XML locally. The server's converted PDF remains available for older
+// formats, large files and browsers that cannot run the viewer.
 const props = defineProps({
+  downloadError: { default: '', type: String },
+  api: { default: null, type: Object },
   busy: { default: false, type: Boolean },
   file: { default: null, type: Object },
   open: { default: false, type: Boolean },
@@ -24,6 +27,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['close', 'download']);
+const source = computed(() => ({ api: props.api ?? channelApi, file: props.file, projectId: props.projectId, token: props.token }));
 
 const preview = ref(null);
 const text = ref('');
@@ -34,9 +38,9 @@ let renewedVideo = false;
 let loadToken = 0;
 
 const kind = computed(() => preview.value?.kind ?? '');
-const shows = computed(() => ['image', 'markdown', 'pdf', 'text', 'video'].includes(kind.value));
+const shows = computed(() => ['image', 'markdown', 'office', 'pdf', 'text', 'video'].includes(kind.value));
 const notice = computed(() => (preview.value && !shows.value ? previewNotice(preview.value) : null));
-const url = computed(() => (preview.value?.url ? api.resolveTransferUrl(preview.value.url) : ''));
+const url = computed(() => (preview.value?.url ? source.value.api.resolveTransferUrl(preview.value.url) : ''));
 const title = computed(() => props.file?.fileName ?? 'Preview');
 
 async function load({ quiet = false } = {}) {
@@ -50,8 +54,10 @@ async function load({ quiet = false } = {}) {
   }
   errorMessage.value = '';
   try {
-    const client = quiet ? api.passive : api;
+    const { api } = source.value;
+    const client = quiet ? api.passive ?? api : api;
     const result = await client.getFilePreviewUrl(props.projectId, file.id, { version: file.version }, props.token);
+    if (file.version && result.version && result.version !== file.version) throw new Error('This file changed. Refresh and try again.');
     const body = result.kind === 'text' || result.kind === 'markdown' ? await loadPreviewText(api.resolveTransferUrl(result.url)) : '';
     if (run !== loadToken) return;
     preview.value = result;
@@ -74,8 +80,14 @@ async function videoFailed(event) {
 
 watch(() => [props.open, props.file?.id, props.file?.version], ([open]) => {
   renewedVideo = false;
-  if (open) load();
-  else {
+  if (open && browserOffice(props.file)) {
+    loadToken += 1;
+    errorMessage.value = '';
+    loading.value = false;
+    preview.value = { kind: 'office' };
+  } else if (open) {
+    load();
+  } else {
     loadToken += 1;
     preview.value = null;
     text.value = '';
@@ -89,7 +101,7 @@ onProjectRefresh(() => {
 </script>
 
 <template>
-  <RequirementsDialog class="file-preview-dialog" :open="open" :title="title" @close="emit('close')" @submit="emit('download', file)">
+  <RequirementsDialog class="file-preview-dialog" :open="open" :title="title" :as-form="false" @close="emit('close')">
     <div class="file-preview" :data-kind="kind || null">
       <p v-if="loading" class="file-preview__note" role="status">Loading preview…</p>
       <p v-else-if="errorMessage" class="error-banner mb-0" role="alert">{{ errorMessage }}</p>
@@ -101,6 +113,7 @@ onProjectRefresh(() => {
             <a :href="url" target="_blank" rel="noopener noreferrer">Open the PDF in a new tab</a>.
           </p>
         </object>
+        <OfficePreview v-else-if="kind === 'office'" :key="file.id + ':' + file.version" :source="source" @fallback="load()" />
         <img v-else-if="kind === 'image'" class="file-preview__image" :src="url" :alt="title" />
         <video v-else-if="kind === 'video'" class="file-preview__video" :src="url" controls playsinline preload="metadata" @error="videoFailed">
           <a :href="url" target="_blank" rel="noopener noreferrer">Open the video in a new tab</a>
@@ -113,15 +126,18 @@ onProjectRefresh(() => {
           <i :class="['bi', notice.preparing ? 'bi-hourglass-split' : 'bi-file-earmark-x']" aria-hidden="true"></i>
           <strong>{{ notice.title }}</strong>
           <span>{{ notice.detail }}</span>
+          <button v-if="notice.preparing" type="button" class="ghost-button" @click="load()">Check again</button>
         </div>
       </template>
     </div>
+    <p v-if="downloadError" class="error-banner mb-0" role="alert">{{ downloadError }}</p>
     <template #footer>
       <a v-if="kind === 'pdf' && url" class="ghost-button file-preview__tab" :href="url" target="_blank" rel="noopener noreferrer">
         <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>
         <span>Open in new tab</span>
       </a>
-      <button class="primary-button" type="submit" :disabled="busy || !file">
+      <OpenOfficeButton v-if="file" :key="file.id" :source="source" />
+      <button class="primary-button" type="button" :disabled="busy || !file" @click="emit('download', file)">
         <i class="bi bi-download" aria-hidden="true"></i>
         <span>Download</span>
       </button>
@@ -131,7 +147,8 @@ onProjectRefresh(() => {
 
 <style scoped>
 .file-preview-dialog { width: min(64rem, calc(100vw - 2rem)); }
-.file-preview { display: grid; min-height: 8rem; }
+.file-preview { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 8rem; }
+.file-preview-dialog :deep(.rq-dialog__foot) { flex-wrap: wrap; }
 .file-preview__note { margin: 0; color: var(--muted); }
 .file-preview__pdf { width: 100%; height: min(70dvh, 52rem); border: 1px solid var(--line); border-radius: 0.4rem; background: var(--surface-soft); }
 .file-preview__pdf .file-preview__note { padding: 1rem; }

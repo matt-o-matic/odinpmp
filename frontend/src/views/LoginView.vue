@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue';
 import { useRoute, useRouter, RouterLink } from 'vue-router';
 
+import RememberedLinks from '../components/task-access/RememberedLinks.vue';
 import { apiClient, authSession } from '../lib/auth/index.js';
 import { markLanding } from '../lib/chat/chat.js';
 
@@ -127,6 +128,7 @@ async function startEnterpriseSignIn() {
     <div class="panel-column">
       <p class="section-eyebrow">Sign In</p>
       <h2 class="hero-title">Continue where you left off.</h2>
+      <RememberedLinks />
     </div>
 
     <div class="panel-form">
@@ -145,6 +147,7 @@ async function startEnterpriseSignIn() {
         <div class="field-group">
           <label for="login-password">Password</label>
           <input id="login-password" v-model="credentials.password" autocomplete="current-password" type="password" required />
+          <RouterLink v-if="!emergencyMode" class="forgot-link" :to="{ name: 'forgot-password', query: credentials.email ? { email: credentials.email } : {} }">Forgot your password?</RouterLink>
         </div>
         <div v-if="emergencyMode" class="field-group">
           <label for="break-glass-reason">Incident reason</label>
@@ -193,3 +196,7 @@ async function startEnterpriseSignIn() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.forgot-link { justify-self: start; display: inline-flex; align-items: center; min-height: 2.75rem; }
+</style>

@@ -28,6 +28,7 @@ import {
   storiesForNewTask,
 } from '../../lib/task-access/access-view.js';
 import { createVisibleRefresh } from '../../lib/task-access/visible-refresh.js';
+import { forgetLinkTokens, isDeadLinkProblem, rememberLinkToken } from '../../lib/task-access/remembered-links.js';
 
 // One project's work from the access link (/access/:token/projects/:projectId): epics, stories
 // and tasks as a board or a list. The person moves and edits only what is assigned to them;
@@ -46,6 +47,7 @@ const view = ref(route.query.view === 'list' ? 'list' : 'board');
 const sprintId = ref(ALL_SPRINTS);
 const show = ref('mine');
 const openTaskId = ref('');
+const openTab = ref('details');
 const adding = ref({ open: false, storyId: '' });
 const pendingMoves = ref(0);
 // Bumped on each timed refresh so an open item also reloads its comments and time.
@@ -105,12 +107,15 @@ async function load({ passive = false } = {}) {
     hub.value = hubData;
     data.value = taskData;
     problem.value = null;
+    rememberLinkToken(token.value);
+    openLinkedItem();
   } catch (error) {
     if (current !== sequence) return;
     const classified = classifyAccessError(error);
     // A missed background refresh isn't worth replacing the page; the next one may work.
     if (passive && (classified.kind === 'failed' || classified.kind === 'rate-limited')) return;
     problem.value = classified;
+    if (isDeadLinkProblem(classified)) forgetLinkTokens([token.value]);
   }
 }
 
@@ -187,7 +192,24 @@ function moveTask({ columnKey, fromColumnKey, taskId }) {
 }
 
 function openTaskDetail(taskId) {
+  openTab.value = 'details';
   openTaskId.value = taskId;
+}
+
+// The link in a tag's email ends in ?item=<id>: open that item at its comments, once.
+function openLinkedItem() {
+  const itemId = typeof route.query.item === 'string' ? route.query.item : '';
+  if (!itemId) return;
+  const { item: _item, ...query } = route.query;
+  router.replace({ query });
+  const item = items.value.find((entry) => entry.id === itemId);
+  if (!item) {
+    notice.value = { text: 'The item you were tagged on is no longer shared with you.', tone: 'info' };
+    return;
+  }
+  if (!item.mine && showsEveryoneFilter(scope.value)) show.value = 'everyone';
+  openTab.value = 'comments';
+  openTaskId.value = itemId;
 }
 
 function closeTaskDetail() {
@@ -340,6 +362,8 @@ onBeforeUnmount(() => poller.stop());
     <AccessTaskDialog
       v-if="data"
       :columns="data.columns ?? []"
+      :comment-anywhere="scope === 'all'"
+      :initial-tab="openTab"
       :open="Boolean(openTaskId)"
       :project-id="projectId"
       :refresh-key="tick"

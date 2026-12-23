@@ -185,7 +185,7 @@ export async function applyItemChangesForUser(deps, { input, projectId, user }) 
             refresh(updated.project);
           }
           if (change.comment) {
-            const added = await addCommentForUser(user, projectId, { comment: change.comment, mentions: [], parentId: null, targetId: change.itemId, targetType: entry.itemType }, deps.projectRepository);
+            const added = await addCommentForUser(user, projectId, { comment: change.comment, mentions: [], parentId: null, targetId: change.itemId, targetType: entry.itemType }, deps.projectRepository, deps);
             done.comment = true;
             wrote = true;
             comment = added.comment;

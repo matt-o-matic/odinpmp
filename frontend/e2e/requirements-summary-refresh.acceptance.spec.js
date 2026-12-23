@@ -96,6 +96,34 @@ test.describe('Requirements Odin summary: freshness and refresh', () => {
     api.assertNoUnexpectedRequests();
   });
 
+  test('a slow refresh runs in the background and the new summary arrives without reloading', async ({ page }) => {
+    const { api, requirements, summary } = await openTopic(page, 'topic-price', (scenario) => {
+      scenario.liveEvents = true;
+      scenario.summaryRefreshMode = 'queued';
+    });
+    await summary.getByRole('button', { name: 'Refresh the Odin summary' }).click();
+    const refreshing = summary.getByRole('button', { name: 'Refreshing…' });
+    await expect(refreshing).toBeDisabled();
+    await expect(summary.getByRole('alert')).toHaveCount(0);
+    await expect(summary.getByRole('status')).toHaveCount(0);
+    await expect(summary.getByText('Clients should never be surprised by the final price.')).toBeVisible();
+
+    const topic = requirements.state.topics.find((entry) => entry.id === 'topic-price');
+    const at = new Date().toISOString();
+    topic.fullSummary = {
+      ...topic.fullSummary,
+      createdAt: at,
+      id: 'summary-price-background',
+      output: { ...topic.fullSummary.output, aligned: [{ ...topic.fullSummary.output.aligned[0], statement: 'Everyone wants the price before payment.' }] },
+    };
+    topic.summaryStatus = { lastAttemptAt: at, lastAttemptStatus: 'ok', refreshPending: false };
+    requirements.pushEvent({ data: { scopeId: 'topic-price', scopeType: 'topic', status: 'ok', summaryId: 'summary-price-background', track: 'experience' }, type: 'requirements.summary.updated' });
+    await expect(summary.getByText('Everyone wants the price before payment.')).toBeVisible();
+    await expect(summary.getByText('Last updated just now')).toBeVisible();
+    await expect(summary.getByRole('button', { name: 'Refresh the Odin summary' })).toBeEnabled();
+    api.assertNoUnexpectedRequests();
+  });
+
   test('a summary update from elsewhere shows without reloading', async ({ page }) => {
     const { api, requirements, summary } = await openTopic(page, 'topic-price', (scenario) => { scenario.liveEvents = true; });
     await expect(summary.getByText('Clients should never be surprised by the final price.')).toBeVisible();

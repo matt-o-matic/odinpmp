@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError } from '../lib/errors/http-error.js';
-import { createClientMetadataResolver, isTrustedClientMetadataUrl, matchesMetadataRedirect } from './client-metadata.js';
+import { createBuiltInClients, createClientMetadataResolver, isAllowedBuiltInRedirect, isTrustedClientMetadataUrl, matchesMetadataRedirect } from './client-metadata.js';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const secret = (kind) => `odin_mcp_${kind}_${randomBytes(48).toString('base64url')}`;
@@ -25,8 +25,9 @@ function parse(schema, input) { const result = schema.safeParse(input); if (!res
 function parseScopes(value) { return parse(scopesSchema, value.split(/\s+/).filter(Boolean)); }
 function isValid(record, now) { return record && !record.revokedAt && Date.parse(record.expiresAt) > now; }
 
-export function createMcpOAuthService({ repository, platformRepository, authRepository, identityRepository, resourceUrl, now = Date.now, resolveClientMetadata = createClientMetadataResolver({ now }) }) {
+export function createMcpOAuthService({ repository, platformRepository, authRepository, identityRepository, resourceUrl, now = Date.now, resolveClientMetadata = createClientMetadataResolver({ now }), njovuRedirectUris = [] }) {
   const resource = new URL(resourceUrl);
+  const builtInClients = createBuiltInClients({ njovuRedirectUris });
   if (resource.username || resource.password || resource.hash || resource.search || (resource.protocol !== 'https:' && !(resource.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(resource.hostname)))) throw new Error('MCP resource must use HTTPS or loopback HTTP.');
   async function clientFor(clientId, error = 'invalid_client') {
     const client = await repository.getClient(clientId);
@@ -69,7 +70,9 @@ export function createMcpOAuthService({ repository, platformRepository, authRepo
     const tenantId = user?.memberships?.[0]?.tenantId;
     if (!tenantId) fail('access_denied', 403);
     await userFor(user.id, tenantId);
-    const metadata = await resolveClientMetadata(request.client_id);
+    // Built-in clients use the metadata Odin holds; the others use their fetched CIMD document.
+    const builtIn = builtInClients.get(request.client_id);
+    const metadata = builtIn ? structuredClone(builtIn) : await resolveClientMetadata(request.client_id);
     if (!metadata.redirect_uris.some(uri => matchesMetadataRedirect(uri, request.redirect_uri))) fail();
     const clientId = `odin_mcp_client_auto_${hash(JSON.stringify([request.client_id, tenantId])).slice(0, 48)}`;
     const existing = await repository.getClient(clientId);
@@ -103,12 +106,14 @@ export function createMcpOAuthService({ repository, platformRepository, authRepo
   async function authorization(user, input, persist = false) {
     const request = parse(authorizationSchema, input);
     if (request.resource !== resourceUrl) fail();
-    const automatic = isTrustedClientMetadataUrl(request.client_id);
+    const automatic = builtInClients.has(request.client_id) || isTrustedClientMetadataUrl(request.client_id);
     const { client, application, metadata } = automatic ? await automaticClient(user, request, persist) : await clientFor(request.client_id);
     if (user?.memberships?.[0]?.tenantId !== client.tenantId) fail('access_denied', 403);
     await userFor(user.id, client.tenantId);
     const accepts = uris => uris.some(uri => automatic ? matchesMetadataRedirect(uri, request.redirect_uri) : uri === request.redirect_uri);
-    if (!accepts(client.redirectUris) || !accepts(application.redirectUris)) fail();
+    // A built-in client's callbacks come from Odin's configuration, which automaticClient has
+    // already checked. The lists stored at the first approval would miss callbacks added since.
+    if (!builtInClients.has(request.client_id) && (!accepts(client.redirectUris) || !accepts(application.redirectUris))) fail();
     const scopes = parseScopes(request.scope);
     if (!scopes.includes('projects.read') || scopes.some((scope) => !client.scopes.includes(scope) || !application.scopes.includes(scope))) fail('invalid_scope');
     return { request, client, application, scopes, metadata };
@@ -159,6 +164,10 @@ export function createMcpOAuthService({ repository, platformRepository, authRepo
         const { application } = await clientFor(code.clientId);
         const expected = { clientId: code.clientId, redirectUri: request.redirect_uri, resource: resourceUrl, codeChallenge: createHash('sha256').update(request.code_verifier).digest('base64url') };
         if (!isValid(code, now()) || code.consumedAt || code.applicationVersion !== application.version || Object.entries(expected).some(([key, value]) => code[key] !== value)) fail('invalid_grant');
+        // A built-in client's callback must still be allowed now: a code issued before a restart
+        // removed its HTTPS callback is refused.
+        const builtIn = builtInClients.get(code.oauthClientId);
+        if (builtIn && !isAllowedBuiltInRedirect(builtIn, code.redirectUri)) fail('invalid_grant');
         const family = { id: randomUUID(), clientId: code.clientId, oauthClientId: code.oauthClientId ?? code.clientId, applicationId: code.applicationId, tenantId: code.tenantId, userId: code.userId, scopes: code.scopes, projectIds: code.projectIds, resource: resourceUrl, expiresAt: new Date(now() + 30 * 86400_000).toISOString(), revokedAt: null };
         await validateGrant(family, code.scopes);
         const pair = tokenPair(family, code.scopes);

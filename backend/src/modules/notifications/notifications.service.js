@@ -3,6 +3,7 @@ import { appUrl } from '../channels/channel-links.js';
 import { mentionExcerpt } from '../requirements/mentions/mention-tokens.js';
 import { createChannelGuestDirectory } from './guest-directory.js';
 import { effectiveNotificationLevel, isNotificationLevel, postRecipients } from './notification-levels.js';
+import { UNSEEN_DELAY_MS } from './notification-rows.js';
 import { publishNotificationCreated, publishNotificationsRead } from './notification-events.js';
 
 // Notifications: who a post, a reply or an assignment notifies, the records it writes, and
@@ -19,7 +20,7 @@ import { publishNotificationCreated, publishNotificationsRead } from './notifica
 //
 // Recording never fails the write that caused it: errors are logged and the post stands.
 
-export const UNSEEN_DELAY_MS = 10 * 60_000;
+export { UNSEEN_DELAY_MS };
 export const NOTIFICATIONS_PAGE_SIZE = 50;
 export const NOTIFICATION_RETENTION_DAYS = 90;
 const EXCERPT_RADIUS = 80;

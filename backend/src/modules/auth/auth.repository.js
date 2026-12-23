@@ -218,6 +218,12 @@ export async function createInMemoryAuthRepository(seed = {}) {
       const [row] = state.pendingRegistrations.splice(index, 1);
       return { ...row };
     },
+    async setPasswordHash({ passwordHash, userId }) {
+      const user = state.users.find((candidate) => candidate.id === userId);
+      if (!user) return false;
+      user.passwordHash = passwordHash;
+      return true;
+    },
     async createRegistration(input) {
       const domain = input.email.split('@')[1]?.toLowerCase() ?? '';
       let tenant = null;
@@ -548,6 +554,10 @@ export function createMysqlAuthRepository({ pool }) {
         await connection.execute('DELETE FROM pending_registrations WHERE id = ?', [rows[0].id]);
         return mapPendingRegistration(rows[0]);
       });
+    },
+    async setPasswordHash({ passwordHash, userId }) {
+      const [result] = await pool.execute('UPDATE users SET password = ? WHERE id = ?', [passwordHash, userId]);
+      return result.affectedRows > 0;
     },
     async createRegistration(input) {
       const domain = input.email.split('@')[1]?.toLowerCase() ?? '';

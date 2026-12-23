@@ -67,6 +67,8 @@ export const KEYWORD_GROUPS = [
   // Organizing files: the folder tree (project, channels, people's folders) and moving files in it.
   { pattern: /\b(?:sub)?folders?\b|\b(?:re-?)?organi[sz]\w*|\btidy\w*|\b(?:move|rename)\b.*\b(?:files?|documents?|docs?|pdfs?|sow|spreadsheets?|notes)\b|\b(?:files?|documents?|docs?|pdfs?)\b.*\b(?:move|rename)\b/i, operations: ['odin_list_file_folders', 'odin_create_folder', 'odin_rename_folder', 'odin_move_folder', 'odin_delete_folder', 'odin_move_file', 'odin_rename_file', 'odin_list_project_files'] },
   { pattern: /\bdownload\w*\b/i, operations: ['odin_list_project_files', 'odin_download_project_file'] },
+  // Saving a file the user attached to the chat into the project (chat-uploads.js).
+  { pattern: /\b(?:save|file|keep|store|upload|put|add)\b.*\b(?:it|this|that|these|them|attach\w*|uploads?|files?|docs?|documents?|spreadsheets?|decks?|pdfs?)\b/i, operations: ['odin_file_chat_upload', 'odin_list_file_folders'] },
   // Looking at a picture or scan: odin_view_project_file shows it to the model.
   { pattern: /\b(images?|pictures?|photos?|screenshots?|screen ?grabs?|diagrams?|mock-?ups?|wireframes?|scan(?:s|ned)?|png|jpe?g|look at)\b/i, operations: ['odin_list_project_files', 'odin_view_project_file'] },
   { pattern: /\b(files?|documents?|docs?|attachments?|attached|uploads?|pdfs?|sow|spreadsheets?|meeting notes|minutes)\b/i, operations: ['odin_list_project_files', 'odin_read_project_file', 'odin_upload_project_file', 'odin_download_project_file'] },
@@ -143,6 +145,9 @@ export function toolActivityLabel(name, args = {}, result = null) {
     case 'odin_create_item': return ok && result.item?.name ? `Created "${result.item.name}"` : 'Create a work item';
     case 'odin_update_item': return ok && result.item?.name ? `Updated "${result.item.name}"` : 'Update a work item';
     case 'odin_delete_item': return 'Delete a work item';
+    case 'odin_file_chat_upload': return ok && result.file?.fileName ? `Filed "${result.file.fileName}" in the project` : 'File an attachment in the project';
+    case 'odin_assign_clarification': return ok && result.changed ? 'Assigned people on a clarification' : 'Assign people on a clarification';
+    case 'odin_assign_clarifications': return ok && Number.isFinite(result?.saved) ? `Assigned people on ${plural(result.saved, 'clarification')}` : `Assign people on ${plural(args.assignments?.length ?? 0, 'clarification')}`;
     case 'odin_add_comment': return ok ? 'Added a comment' : 'Add a comment';
     case 'odin_add_project_resource': return ok && result.resource?.name ? (result.added ? `Added ${result.resource.name} to the project team` : `${result.resource.name} was already on the project team`) :`Add ${args.input?.name ?? 'a person'} to the project team`;
     case 'odin_list_tickets': return ok ? `Found ${plural(result.tickets?.length ?? 0, 'ticket')}` : 'Searched tickets';
@@ -467,6 +472,12 @@ export function createAgentToolbox({ allow = null, api, projectId = null, record
         if (linked.length) parts.push(linked.join(' and '));
         const updated = updatedIds.map(named).filter(Boolean);
         if (updated.length) parts.push(`${updated.slice(0, 3).join(', ')}${updated.length > 3 ? ` and ${updated.length - 3} more` : ''}`);
+      }
+      // Clarification assignments: how many, and how many stakeholders it adds to an invitation digest.
+      if (name === 'odin_assign_clarification' || name === 'odin_assign_clarifications') {
+        const count = name === 'odin_assign_clarifications' ? args.assignments?.length ?? 0 : 1;
+        const invited = args.confirmInvitationEmails?.length ?? 0;
+        parts.push(`${plural(count, 'clarification')}${invited ? `; invites ${plural(invited, 'stakeholder')} by email in their digest` : ''}`);
       }
       // An access link goes to the person's email: the card says whose, and where.
       if (name === 'odin_send_task_access_link' && args.projectId && args.resourceId) {

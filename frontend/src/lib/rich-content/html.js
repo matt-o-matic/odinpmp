@@ -45,6 +45,22 @@ const markdownParser = new MarkdownIt({
   typographer: false,
 });
 
+// The default HTTP rule skips bracketed hosts. Use its path and punctuation rules
+// for IPv6 too, and let the URL parser validate the address.
+export function enableIpv6Links(parser) {
+  const { src_port, src_host_terminator, src_path } = parser.linkify.re;
+  const ipv6 = new RegExp('^//\\[[a-f0-9:.]{2,45}\\]' + src_port + src_host_terminator + src_path, 'i');
+  parser.linkify.add('http:', {
+    validate(text, pos) {
+      if (!text.startsWith('//[', pos)) return markdownParser.linkify.testSchemaAt(text, 'http:', pos);
+      const match = ipv6.exec(text.slice(pos))?.[0];
+      return match && URL.canParse('http:' + match) ? match.length : 0;
+    },
+  });
+  const normalize = parser.normalizeLink;
+  parser.normalizeLink = (url) => /^https?:\/\/\[/i.test(url) && URL.canParse(url) ? new URL(url).href : normalize(url);
+}
+
 function normalizeApiBaseUrl(apiBaseUrl) {
   return apiBaseUrl.endsWith('/') ? apiBaseUrl : `${apiBaseUrl}/`;
 }

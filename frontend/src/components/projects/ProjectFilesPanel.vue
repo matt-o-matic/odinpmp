@@ -3,7 +3,8 @@ import { computed, nextTick, reactive, ref, useId, watch } from 'vue';
 
 import { authSession } from '../../lib/auth/index.js';
 import { useChannelApi, useChannelViewer } from '../../lib/channels/channel-api.js';
-import { editingLabel } from '../../lib/channels/channels.js';
+import { attachmentIcon } from '../../lib/channels/attachments.js';
+import { childFolders, editingLabel } from '../../lib/channels/channels.js';
 import { onProjectRefresh } from '../../lib/live/live-refresh.js';
 import {
   MAX_FILE_BYTES,
@@ -24,6 +25,7 @@ import {
   saveBlob,
   saveUrl,
 } from '../../lib/projects/project-files.js';
+import { browserOffice, vFileActions } from '../../lib/projects/file-actions.js';
 import { previewKindOf } from '../../lib/projects/file-preview.js';
 import { canMoveFile, guestsWillSee, moveDestinations } from '../../lib/projects/file-tree.js';
 import { forgetUpload, matchPendingUpload, readPendingUploads, sendLargeUpload } from '../../lib/projects/large-upload.js';
@@ -67,10 +69,22 @@ const props = defineProps({
   // The project's top folder (ProjectFileTree.vue): the vault without the channels' files, which
   // show in their channel's folder instead.
   topLevel: { default: false, type: Boolean },
+  // A channel's library (ChannelLibrary.vue): 'list'
+  // shows the folders here and the files as one list with columns, under the library's own
+  // toolbar, which owns the search (`search`), the order (`sort`) and Upload (openUpload).
+  layout: { default: 'cards', type: String },
+  // Every folder in the channel, to list those in the folder shown with what they hold.
+  folders: { default: () => [], type: Array },
+  search: { default: null, type: String },
+  sort: { default: 'updated', type: String },
+  // Post in conversation on each file ('post-file'), and Copy link to `fileLink(file)`.
+  postable: { default: false, type: Boolean },
+  fileLink: { default: null, type: Function },
 });
 
 // changed: a file here was renamed or moved, so a folder view around it can update its counts.
-const emit = defineEmits(['changed', 'navigate']);
+// open-folder: a folder row was chosen (list layout). post-file: Post in conversation.
+const emit = defineEmits(['changed', 'navigate', 'open-folder', 'post-file']);
 
 const LIST_STEP = 50;
 const PICKER_LIMIT = 50;
@@ -133,12 +147,44 @@ const finishedRequests = computed(() => requests.value.filter((request) => reque
 const listedRequests = computed(() => (showFinished.value ? requests.value : waitingRequests.value));
 const target = computed(() => ({ targetId: props.targetId, targetType: props.targetType }));
 const ready = computed(() => Boolean(props.token && props.projectId && props.targetId));
-// A channel library shows one folder at a time.
+const listLayout = computed(() => props.layout === 'list');
+const activeQuery = computed(() => props.search ?? query.value);
+// A channel library shows one folder at a time; a search there looks in every folder.
 const folderFiles = computed(() => {
-  if (isChannel.value) return files.value.filter((file) => (file.folderId ?? null) === (props.folderId ?? null));
+  if (isChannel.value) return activeQuery.value.trim() ? files.value : files.value.filter((file) => (file.folderId ?? null) === (props.folderId ?? null));
   return props.topLevel ? files.value.filter((file) => file.targetType !== 'channel') : files.value;
 });
-const filtered = computed(() => filterFiles(folderFiles.value, query.value));
+const SORTS = Object.freeze({
+  name: (left, right) => String(left.fileName).localeCompare(String(right.fileName), undefined, { sensitivity: 'base' }),
+  size: (left, right) => Number(right.fileSize ?? 0) - Number(left.fileSize ?? 0),
+  updated: (left, right) => String(right.versionUploadedAt ?? right.updatedAt ?? '').localeCompare(String(left.versionUploadedAt ?? left.updatedAt ?? '')),
+});
+const filtered = computed(() => {
+  const found = filterFiles(folderFiles.value, activeQuery.value);
+  return listLayout.value ? [...found].sort(SORTS[props.sort] ?? SORTS.updated) : found;
+});
+// The folders in the folder shown (list layout), each with how many folders and files it holds.
+const folderRows = computed(() => {
+  if (!listLayout.value || activeQuery.value.trim()) return [];
+  const below = (folderId) => {
+    const children = childFolders(props.folders, folderId);
+    return children.reduce((total, child) => total + below(child.id), files.value.filter((file) => file.folderId === folderId).length);
+  };
+  return childFolders(props.folders, props.folderId ?? null).map((folder) => ({ ...folder, fileCount: below(folder.id), folderCount: childFolders(props.folders, folder.id).length }));
+});
+const folderSummary = (folder) => [folder.folderCount ? `${folder.folderCount} ${folder.folderCount === 1 ? 'folder' : 'folders'}` : '', `${folder.fileCount} ${folder.fileCount === 1 ? 'file' : 'files'}`].filter(Boolean).join(' · ');
+const folderName = (file) => (file.folderId ? props.folders.find((folder) => folder.id === file.folderId)?.name ?? '' : '');
+const linkCopied = ref('');
+async function copyLink(file) {
+  const url = props.fileLink?.(file);
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    report(`Link to ${file.fileName} copied.`);
+  } catch {
+    linkCopied.value = url;
+  }
+}
 const shown = computed(() => filtered.value.slice(0, shownCount.value));
 const dialogTitle = computed(() => ({
   'link-file': 'Link a file from the vault',
@@ -350,8 +396,7 @@ async function download(file, version = null) {
 
 async function open(file) {
   if (busyFileId.value) return;
-  // With signed links the viewer shows it, Office files included.
-  if (fileStorage.uploadsByParts) {
+  if (fileStorage.uploadsByParts || browserOffice(file)) {
     previewFileId.value = file.id;
     return;
   }
@@ -712,8 +757,8 @@ function openRequestedSigning() {
 }
 const uploaderOf = (file) => file.uploadedBy?.name ?? 'Unknown user';
 // Open shows what a browser can display safely. With signed links the viewer also shows MP4 and
-// WebM video, Markdown, and Office files as PDFs.
-const canOpen = (file) => isFileReady(file) && (fileStorage.uploadsByParts ? Boolean(previewKindOf(file)) : canPreviewFile(file));
+// WebM video, Markdown and Office documents.
+const canOpen = (file) => isFileReady(file) && (fileStorage.uploadsByParts ? Boolean(previewKindOf(file)) : canPreviewFile(file) || browserOffice(file));
 const canDeleteVersion = (version) => fileStorage.canDeleteVersions && !version.current && !version.deletedAt;
 const removalTitle = computed(() => ({ delete: 'Delete this file?', version: `Delete version ${removal.version?.version}?` }[removal.kind] ?? 'Unlink this file?'));
 const removalConfirmLabel = computed(() => ({ delete: 'Delete file', version: 'Delete version' }[removal.kind] ?? 'Unlink file'));
@@ -745,12 +790,15 @@ watch(() => props.liveVersion, async () => {
   if (open) await loadVersions(open);
 });
 watch(() => props.folderId, () => { shownCount.value = LIST_STEP; });
-watch(query, () => { shownCount.value = LIST_STEP; });
+watch(activeQuery, () => { shownCount.value = LIST_STEP; });
+
+defineExpose({ openUpload: () => openDialog('upload') });
 </script>
 
 <template>
-  <section class="workbench-card project-files" :aria-labelledby="headingId">
-    <header class="project-files__head">
+  <section :class="listLayout ? 'project-files project-files--list' : 'workbench-card project-files'" :aria-labelledby="headingId">
+    <h3 v-if="listLayout" :id="headingId" class="visually-hidden">Files</h3>
+    <header v-else class="project-files__head">
       <h3 :id="headingId" class="project-files__title">
         Files <span class="project-files__count">{{ folderFiles.length }}</span>
         <span v-if="isVault && fileStorage.bytes != null" class="project-files__usage">· {{ fileSizeLabel(fileStorage.bytes) }} used</span>
@@ -800,6 +848,11 @@ watch(query, () => { shownCount.value = LIST_STEP; });
 
     <p v-if="errorMessage" class="error-banner mb-0" role="alert">{{ errorMessage }}</p>
     <p class="project-files__status" role="status">{{ statusMessage }}</p>
+    <p v-if="linkCopied" class="project-files__copy">
+      <label :for="`${uid}-link`">Copy this link</label>
+      <input :id="`${uid}-link`" class="form-control" readonly :value="linkCopied" @focus="$event.target.select()" />
+      <button class="ghost-button project-files__action" type="button" @click="linkCopied = ''">Done</button>
+    </p>
 
     <ul v-if="canWrite && targetPendingUploads.length" class="project-files__pending" aria-label="Unfinished uploads">
       <li v-for="entry in targetPendingUploads" :key="entry.uploadId" class="project-files__pending-row">
@@ -812,14 +865,28 @@ watch(query, () => { shownCount.value = LIST_STEP; });
     </ul>
 
     <p v-if="loading && !files.length" class="project-files__note" role="status">Loading files…</p>
-    <p v-else-if="!folderFiles.length && !errorMessage" class="project-files__note">{{ isChannel && folderId ? 'No files in this folder yet.' : 'No files yet.' }}</p>
-    <p v-else-if="!filtered.length" class="project-files__note">No files match that search.</p>
+    <p v-else-if="!folderFiles.length && !folderRows.length && !errorMessage" class="project-files__note">{{ isChannel && folderId ? 'No files in this folder yet.' : 'No files yet.' }}</p>
+    <p v-else-if="!filtered.length && !folderRows.length" class="project-files__note">No files match that search.</p>
 
-    <ul v-if="shown.length" class="project-files__list">
+    <div v-if="listLayout && (folderRows.length || shown.length)" class="project-files__columns" aria-hidden="true">
+      <span>Name</span><span>Updated</span><span>By</span><span>Size</span><span></span>
+    </div>
+    <ul v-if="folderRows.length" class="project-files__folders" aria-label="Folders">
+      <li v-for="folder in folderRows" :key="folder.id">
+        <button class="project-files__folder" type="button" @click="emit('open-folder', folder.id)">
+          <i class="bi bi-folder2 project-files__type" aria-hidden="true"></i>
+          <span class="project-files__folder-name">{{ folder.name }}</span>
+          <span class="project-files__meta">{{ folderSummary(folder) }}</span>
+        </button>
+      </li>
+    </ul>
+
+    <ul v-if="shown.length" class="project-files__list" :aria-label="listLayout ? 'Files' : undefined">
       <li v-for="file in shown" :key="file.id" :ref="(element) => setRow(file.id, element)" class="project-files__row" :class="{ 'project-files__row--focused': file.id === focusFileId }">
         <div class="project-files__main">
           <div class="project-files__identity">
-            <strong class="project-files__name">{{ file.fileName }}</strong>
+            <i v-if="listLayout" :class="['bi', attachmentIcon(file), 'project-files__type']" aria-hidden="true"></i>
+            <strong v-file-actions="isFileReady(file) && { api, file, projectId, token }" class="project-files__name">{{ file.fileName }}</strong>
             <span v-if="file.version > 1" class="project-files__version">v{{ file.version }}</span>
             <span v-if="!isVault && !isHomeFile(file, target)" class="project-files__tag">Linked</span>
             <span v-if="file.audience === 'external'" class="project-files__tag project-files__tag--shared"><i class="bi bi-people" aria-hidden="true"></i> Shared</span>
@@ -835,7 +902,8 @@ watch(query, () => { shownCount.value = LIST_STEP; });
             </span>
           </div>
           <p v-if="file.description && file.description !== file.fileName" class="project-files__description">{{ file.description }}</p>
-          <p class="project-files__meta">{{ fileSizeLabel(file.fileSize) }} · {{ uploaderOf(file) }} · {{ fileDateLabel(file.versionUploadedAt ?? file.updatedAt) }}</p>
+          <p class="project-files__meta project-files__meta--line">{{ fileSizeLabel(file.fileSize) }} · {{ uploaderOf(file) }} · {{ fileDateLabel(file.versionUploadedAt ?? file.updatedAt) }}</p>
+          <p v-if="listLayout && activeQuery.trim() && folderName(file)" class="project-files__meta">In {{ folderName(file) }}</p>
           <ul v-if="attachmentsOf(file).some((place) => place.route)" class="project-files__places" aria-label="Attached to">
             <li v-for="place in attachmentsOf(file).filter((entry) => entry.route)" :key="place.key">
               <i :class="['bi', place.icon]" aria-hidden="true"></i>
@@ -845,7 +913,35 @@ watch(query, () => { shownCount.value = LIST_STEP; });
           </ul>
         </div>
 
-        <div class="project-files__row-actions">
+        <template v-if="listLayout">
+          <span class="project-files__cell">{{ fileDateLabel(file.versionUploadedAt ?? file.updatedAt) }}</span>
+          <span class="project-files__cell">{{ uploaderOf(file) }}</span>
+          <span class="project-files__cell">{{ fileSizeLabel(file.fileSize) }}</span>
+        </template>
+        <div v-if="listLayout" class="project-files__row-actions project-files__row-actions--icons">
+          <button v-if="postable && isFileReady(file)" class="project-files__icon icon-tip-host" type="button" :aria-label="`Post ${file.fileName} in the conversation`" @click="emit('post-file', file)">
+            <i class="bi bi-chat-square-text" aria-hidden="true"></i><span class="icon-tip" aria-hidden="true">Post in conversation</span>
+          </button>
+          <button v-if="fileLink" class="project-files__icon icon-tip-host" type="button" :aria-label="`Copy a link to ${file.fileName}`" @click="copyLink(file)">
+            <i class="bi bi-link-45deg" aria-hidden="true"></i><span class="icon-tip" aria-hidden="true">Copy link</span>
+          </button>
+          <button class="project-files__icon icon-tip-host" type="button" :aria-label="`Download ${file.fileName}`" :disabled="busyFileId === file.id || !isFileReady(file)" @click="download(file)">
+            <i class="bi bi-download" aria-hidden="true"></i><span class="icon-tip" aria-hidden="true">Download</span>
+          </button>
+          <button v-if="canOpen(file)" class="project-files__icon icon-tip-host" type="button" :aria-label="`Open ${file.fileName}`" :disabled="busyFileId === file.id" @click="open(file)">
+            <i class="bi bi-eye" aria-hidden="true"></i><span class="icon-tip" aria-hidden="true">Open</span>
+          </button>
+          <button
+            class="project-files__icon icon-tip-host"
+            type="button"
+            :aria-expanded="expandedFileId === file.id"
+            :aria-label="`${expandedFileId === file.id ? 'Hide' : 'Show'} versions, comments and more for ${file.fileName}`"
+            @click="toggle(file)"
+          >
+            <i :class="['bi', expandedFileId === file.id ? 'bi-chevron-up' : 'bi-three-dots']" aria-hidden="true"></i><span class="icon-tip" aria-hidden="true">{{ expandedFileId === file.id ? 'Hide details' : 'Versions, comments and more' }}</span>
+          </button>
+        </div>
+        <div v-else class="project-files__row-actions">
           <button class="ghost-button project-files__action" type="button" :disabled="busyFileId === file.id || !isFileReady(file)" @click="download(file)">
             <i class="bi bi-download" aria-hidden="true"></i>
             <span>Download</span>
@@ -858,7 +954,7 @@ watch(query, () => { shownCount.value = LIST_STEP; });
             class="project-files__toggle"
             type="button"
             :aria-expanded="expandedFileId === file.id"
-            :aria-label="`${expandedFileId === file.id ? 'Hide' : 'Show'} versions and links for ${file.fileName}`"
+            :aria-label="`${expandedFileId === file.id ? 'Hide' : 'Show'} versions, comments and more for ${file.fileName}`"
             @click="toggle(file)"
           >
             <i :class="['bi', expandedFileId === file.id ? 'bi-chevron-up' : 'bi-chevron-down']" aria-hidden="true"></i>
@@ -1120,6 +1216,7 @@ watch(query, () => { shownCount.value = LIST_STEP; });
     </RequirementsDialog>
 
     <FilePreviewDialog
+      :download-error="errorMessage"
       :busy="Boolean(previewFile) && busyFileId === previewFile.id"
       :file="previewFile"
       :open="Boolean(previewFile)"
@@ -1288,9 +1385,54 @@ html.dark .project-files__place { color: var(--accent-bright); }
 .project-files__icon:focus-visible,
 .project-files__place:focus-visible { outline: 0.18rem solid var(--accent); outline-offset: 0.1rem; }
 
+/* A channel's library (layout 'list'): one bordered list, folders first, files with columns. */
+.project-files--list { gap: 0; align-content: start; }
+.project-files--list > .project-files__status,
+.project-files--list > .error-banner,
+.project-files--list > .project-files__note,
+.project-files--list > .project-files__copy,
+.project-files--list > .project-files__pending { margin-bottom: 0.5rem; }
+.project-files__copy { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0; }
+.project-files__copy input { flex: 1 1 16rem; min-width: 0; }
+.project-files__columns,
+.project-files--list .project-files__row { grid-template-columns: minmax(0, 1fr) 6.5rem 8rem 4.5rem 13.5rem; align-items: center; }
+.project-files__columns { display: grid; gap: 0.75rem; padding: 0.4rem 0.75rem; border: 1px solid var(--line); border-bottom: 0; border-radius: 0.5rem 0.5rem 0 0; background: var(--surface-soft); color: var(--ink-soft); font-size: 0.75rem; font-weight: 600; }
+.project-files__folders,
+.project-files--list .project-files__list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); background: var(--surface); }
+.project-files__folders { border-bottom: 0; }
+.project-files--list .project-files__list,
+.project-files__folders:last-child { border-radius: 0 0 0.5rem 0.5rem; }
+.project-files__folders:last-child { border-bottom: 1px solid var(--line); }
+.project-files__folder { display: flex; align-items: center; gap: 0.6rem; width: 100%; min-height: 2.75rem; padding: 0.35rem 0.75rem; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); text-align: left; }
+.project-files__folders > li:last-child .project-files__folder { border-bottom: 0; }
+.project-files__folders + .project-files__list { border-top: 1px solid var(--line); }
+.project-files__folder:hover { background: var(--surface-soft); }
+.project-files__folder-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.project-files__type { flex: none; color: var(--accent); font-size: 1.1rem; }
+.project-files--list .project-files__row { gap: 0 0.75rem; padding: 0.2rem 0.5rem 0.2rem 0.75rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+.project-files--list .project-files__list > li:last-child { border-bottom: 0; }
+.project-files--list .project-files__row:hover { background: var(--surface-soft); }
+.project-files--list .project-files__row--focused { box-shadow: inset 0.2rem 0 0 var(--accent); }
+.project-files--list .project-files__meta--line { display: none; }
+.project-files__cell { color: var(--ink-soft); font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-files__row-actions--icons { flex-wrap: nowrap; gap: 0; }
+.project-files__folder:focus-visible { outline: 0.18rem solid var(--accent); outline-offset: -0.18rem; }
+
 /* By the panel's width, as it sits in a drawer, a dialog and an item editor. */
+@container (max-width: 44rem) {
+  .project-files__columns { display: none; }
+  .project-files__folders { border-radius: 0.5rem 0.5rem 0 0; }
+  .project-files__folders:last-child { border-radius: 0.5rem; }
+  .project-files--list .project-files__list:first-child,
+  .project-files__columns + .project-files__list { border-radius: 0.5rem; }
+  .project-files--list .project-files__row { grid-template-columns: minmax(0, 1fr) auto; }
+  .project-files--list .project-files__cell { display: none; }
+  .project-files--list .project-files__meta--line { display: block; }
+}
+
 @container (max-width: 36rem) {
   .project-files__row { grid-template-columns: minmax(0, 1fr); }
+  .project-files--list .project-files__row { grid-template-columns: minmax(0, 1fr); }
   .project-files__row-actions { justify-content: flex-start; }
   .project-files__delete { margin-left: 0; }
 }

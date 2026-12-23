@@ -326,6 +326,18 @@ test.describe('Requirements topic on a phone', () => {
 });
 
 test.describe('Requirements decisions as rich text', () => {
+  test('the topic description renders its Markdown: paragraphs, a list, and bold text', async ({ page }) => {
+    const { api } = await openTopic(page, 'topic-price', (scenario) => {
+      scenario.topics.find((entry) => entry.id === 'topic-price').rationale = 'A payment total does not show which invoices became paid.\n\nOptions:\n- **(Recommended)** Record one invoice at a time.\n- Split the payment in the portal.\n\nSuggested owner: finance';
+    });
+    const description = page.locator('.rq-topic-head__main .rq-md');
+    await expect(description.locator('p')).toHaveCount(3);
+    await expect(description.getByRole('listitem')).toHaveText(['(Recommended) Record one invoice at a time.', 'Split the payment in the portal.']);
+    await expect(description.locator('strong')).toHaveText('(Recommended)');
+    await expect(description).not.toContainText('**');
+    api.assertNoUnexpectedRequests();
+  });
+
   test('a decision written as plain text keeps its line breaks, and Markdown renders', async ({ page }) => {
     const statement = 'Booking is the first task on the home screen.\nVisit history comes second.\n\n**Exception:** returning clients see their next visit first.';
     const { api } = await openTopic(page, 'topic-home', (scenario) => {

@@ -1,3 +1,5 @@
+import { commentPlainText } from '../rich-content/comment-markdown.js';
+
 // Reactions and replies to a reply. The server keeps one reaction per post, person and emoji
 // and sends each post's reactions as [{ emoji, count, mine, people: [{ id, name, type }] }];
 // a reply that answers another reply carries replyToId, and the app shows a short quote of
@@ -116,17 +118,10 @@ export function toggledReactions(reactions = [], emoji, reacted, viewer = { id: 
 
 /** Plain text of a post body, for a one-line quote: Markdown and tag syntax gone, tags as @Name. */
 export function quoteText(body = '', max = 100) {
-  const text = String(body ?? '')
+  const source = String(body ?? '')
     .replace(/```[\s\S]*?(```|$)/g, ' [code] ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/@\[([^\]]+)\]\([a-z]+:[^)]+\)/gi, '@$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|~~)(?=\S)([\s\S]*?\S)\1/g, '$2')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
+  const text = commentPlainText(source);
   if (text.length <= max) return text;
   const cut = text.slice(0, max);
   const space = cut.lastIndexOf(' ');

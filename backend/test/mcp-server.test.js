@@ -31,7 +31,7 @@ function data(result) {
   return result.structuredContent;
 }
 
-test('MCP initialization advertises all 151 tools, strict top-level schemas, and mutation annotations', async (t) => {
+test('MCP initialization advertises all 154 tools, strict top-level schemas, and mutation annotations', async (t) => {
   const { client } = await session(t, () => { throw new Error('Discovery must not call Odin.'); });
   assert.equal(client.getServerVersion().name, 'odin-v2');
   assert.match(client.getInstructions(), /Dry runs change nothing and check no permissions/);
@@ -42,9 +42,9 @@ test('MCP initialization advertises all 151 tools, strict top-level schemas, and
     'odin_create_package_upload', 'odin_get_package_status', 'odin_get_requirements_context', 'odin_get_round_feedback',
     'odin_link_work_items', 'odin_list_item_relations', 'odin_unlink_work_items',
     'odin_get_workflows', 'odin_list_items', 'odin_list_projects', 'odin_list_sprints', 'odin_reorder_board_card', 'odin_update_board_config', 'odin_update_comment', 'odin_update_item', 'odin_update_project', 'odin_update_sprint',
-    'odin_list_clarifications', 'odin_get_clarification', 'odin_preview_clarification_assignment', 'odin_assign_clarification',
+    'odin_list_clarifications', 'odin_get_clarification', 'odin_preview_clarification_assignment', 'odin_assign_clarification', 'odin_preview_clarification_assignments', 'odin_assign_clarifications',
     'odin_list_stakeholders', 'odin_add_stakeholder', 'odin_list_stakeholder_links', 'odin_preview_stakeholder_invitation', 'odin_send_stakeholder_invitation',
-    'odin_revoke_stakeholder_link', 'odin_extend_stakeholder_link', 'odin_list_project_members', 'odin_update_project_members', 'odin_add_project_resource',
+    'odin_revoke_stakeholder_link', 'odin_extend_stakeholder_link', 'odin_list_project_members', 'odin_update_project_members', 'odin_send_password_reset', 'odin_add_project_resource',
     'odin_create_requirement_topic', 'odin_update_requirement_topic', 'odin_dismiss_requirement_topic', 'odin_reopen_requirement_topic', 'odin_delete_requirement_topic',
     'odin_move_requirement_topic', 'odin_add_requirement_topic_comment', 'odin_list_requirement_topic_summaries', 'odin_record_requirement_decision',
     'odin_preview_round_publish', 'odin_publish_round', 'odin_preview_round_reviewers', 'odin_update_round_reviewers', 'odin_update_stakeholder',
@@ -451,4 +451,16 @@ test('relation tools drop ends they cannot find, and unknown ids cannot be linke
   const preview = data(await call('odin_link_work_items', { projectId: project.id, fromItemId: 'story-1', relationType: 'duplicate_of', toItemId: 'epic-1', dryRun: true }));
   assert.equal(preview.validation, 'schema_only');
   assert.equal(calls.length, before);
+});
+
+test('odin_send_password_reset posts one member to the admin reset route and never returns a link', async (t) => {
+  const { call, calls } = await session(t, () => ({ ok: true, userId: 'user-grace', name: 'Grace Hopper', email: 'grace@acme.com', expiresAt: '2026-12-02T12:00:00.000Z' }));
+  const sent = data(await call('odin_send_password_reset', { email: 'grace@acme.com' }));
+  assert.deepEqual(sent, { ok: true, emailed: true, userId: 'user-grace', name: 'Grace Hopper', email: 'grace@acme.com', linkExpiresAt: '2026-12-02T12:00:00.000Z' });
+  assert.deepEqual(calls, [['POST', '/api/tenants/password-resets', { body: { email: 'grace@acme.com' } }]]);
+  const both = await call('odin_send_password_reset', { email: 'grace@acme.com', userId: 'user-grace' });
+  assert.equal(both.isError, true);
+  const preview = data(await call('odin_send_password_reset', { userId: 'user-grace', dryRun: true }));
+  assert.equal(preview.dryRun, true);
+  assert.equal(calls.length, 1, 'a dry run sends nothing');
 });

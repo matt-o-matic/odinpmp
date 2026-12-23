@@ -6,7 +6,7 @@
  * `request(path, options)` and `subscribe(path, options)` are the client's own; `segment` encodes
  * one path segment.
  */
-export function chatEndpoints({ request, segment, subscribe }) {
+export function chatEndpoints({ message = (payload) => payload, request, segment, subscribe }) {
   const C = (conversationId, suffix = '') => `/api/chat/conversations/${segment(conversationId)}${suffix}`;
   const query = (values) => {
     const search = new URLSearchParams();
@@ -47,10 +47,10 @@ export function chatEndpoints({ request, segment, subscribe }) {
       return (await request(C(conversationId, `/posts${query({ before, limit })}`), { token })).data;
     },
     async createDirectPost(conversationId, payload, token) {
-      return (await request(C(conversationId, '/posts'), { body: payload, method: 'POST', token })).data;
+      return (await request(C(conversationId, '/posts'), { body: await message(payload, { token }), method: 'POST', token })).data;
     },
     async updateDirectPost(conversationId, postId, payload, token) {
-      return (await request(C(conversationId, `/posts/${segment(postId)}`), { body: payload, method: 'PATCH', token })).data;
+      return (await request(C(conversationId, `/posts/${segment(postId)}`), { body: await message(payload, { token }), method: 'PATCH', token })).data;
     },
     async deleteDirectPost(conversationId, postId, token) {
       return (await request(C(conversationId, `/posts/${segment(postId)}`), { method: 'DELETE', token })).data;
@@ -70,8 +70,8 @@ export function chatEndpoints({ request, segment, subscribe }) {
     async listDirectFiles(conversationId, token) {
       return (await request(C(conversationId, '/files'), { token })).data;
     },
-    async getDirectFileDownloadUrl(conversationId, fileId, { inline = false, version = null } = {}, token) {
-      return (await request(C(conversationId, `/files/${segment(fileId)}/download-url${query({ disposition: inline ? 'inline' : '', version })}`), { token })).data;
+    async getDirectFileDownloadUrl(conversationId, fileId, { inline = false, office = false, version = null } = {}, token) {
+      return (await request(C(conversationId, `/files/${segment(fileId)}/download-url${query({ disposition: office ? 'office' : inline ? 'inline' : '', version })}`), { token })).data;
     },
     async getDirectFilePreviewUrl(conversationId, fileId, { version = null } = {}, token) {
       return (await request(C(conversationId, `/files/${segment(fileId)}/preview-url${query({ version })}`), { token })).data;

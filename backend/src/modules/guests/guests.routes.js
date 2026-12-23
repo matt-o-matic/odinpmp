@@ -68,6 +68,7 @@ import {
   requestSignInCode,
   requireGuestChannel,
   requireGuestFile,
+  requireGuestReadableFile,
   resolveGuestSession,
   signGuestUploadParts,
   signInWithCode,
@@ -284,6 +285,15 @@ export function createGuestRouter(appDeps) {
   }
 
   router.get('/session', send(200, (request) => describeGuest(deps, guest(request))));
+  router.post('/link-titles', send(200, (request) => {
+    const viewer = guest(request);
+    return appDeps.resolveLinkTitles(request.body, {
+      allowVersions: true,
+      reader: `guest:${viewer.accessLinkId}`,
+      readFile: async (fileId) => (await requireGuestReadableFile(deps, viewer, fileId, { memberships: viewer.memberships })).file,
+      tenantId: viewer.tenantId,
+    });
+  }));
   router.get('/engagements', send(200, (request) => listGuestEngagements(deps, guest(request))));
 
   // --- channels and posts ---
@@ -366,7 +376,7 @@ export function createGuestRouter(appDeps) {
   router.get('/files/:fileId/versions', send(200, (request) => listGuestFileVersions(deps, guest(request), request.params.fileId)));
   router.get('/files/:fileId/download-url', send(200, (request) => {
     const query = fileDownloadUrlQuerySchema.parse(request.query);
-    return getGuestDownloadUrl(deps, large, guest(request), request.params.fileId, { inline: query.disposition === 'inline', version: query.version ?? null }, { ipAddress: ip(request) });
+    return getGuestDownloadUrl(deps, large, guest(request), request.params.fileId, { inline: query.disposition === 'inline', office: query.disposition === 'office', version: query.version ?? null }, { ipAddress: ip(request) });
   }));
   router.get('/files/:fileId/preview-url', send(200, (request) => {
     const query = filePreviewUrlQuerySchema.parse(request.query);

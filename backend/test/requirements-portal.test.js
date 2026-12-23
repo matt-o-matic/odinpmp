@@ -373,6 +373,27 @@ test('portal: a stakeholder sees assigned topics and unassigned open topics, com
   assert.equal(unchanged.body.topic.decisionId, null);
 });
 
+test('portal title lookups leave the full comment allowance available on the same link', async () => {
+  const rateLimiter = createRequirementsPublicRateLimiter({ now: () => 0 });
+  const harness = await createRequirementsTestApp({ rateLimiter });
+  const stakeholder = await harness.seedStakeholder();
+  const { token } = await harness.createLink(stakeholder.id);
+  const portal = harness.portal(token);
+  const topic = await harness.createTopic({ prompt: 'Which details need review?' });
+  const url = 'http://localhost:5173/app/';
+  const lookup = () => portal.post('/link-titles', { urls: [url], web: true });
+  const comment = (i) => portal.post(`/topics/${topic.id}/comments`, { body: `Review ${i} at ${url}` });
+  for (let i = 1; i <= 12; i += 1) {
+    const title = await lookup();
+    assert.equal((await comment(i)).status, 201, `comment ${i}`);
+    assert.equal(title.status, 200);
+  }
+  for (const result of [await lookup(), await comment(13)]) {
+    assert.equal(result.status, 429);
+    assert.equal(result.body.details.scope, 'link');
+  }
+});
+
 test('public requirements routes are rate limited per link and per IP', async () => {
   const harness = await createRequirementsTestApp({
     rateLimiter: createRequirementsPublicRateLimiter({

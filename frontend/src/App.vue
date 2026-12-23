@@ -13,11 +13,13 @@ import {
 } from './lib/auth/access.js';
 import { apiClient, authSession } from './lib/auth/index.js';
 import ApiWorkingIndicator from './components/ApiWorkingIndicator.vue';
+import AppStatusBanner from './components/AppStatusBanner.vue';
 import AssistantWorkspace from './components/assistant/AssistantWorkspace.vue';
+import FileQuickActions from './components/projects/FileQuickActions.vue';
 import NotificationBell from './components/notifications/NotificationBell.vue';
 import { useMediaQuery } from './lib/requirements/review-viewport.js';
 import { assistantStore } from './lib/assistant/index.js';
-import { unreadLabel } from './lib/chat/chat.js';
+import { messagesRoute, unreadLabel } from './lib/chat/chat.js';
 import { chatUnread } from './lib/chat/chat-unread.js';
 import { buildAssistantRouteQuery, parseAssistantRouteQuery } from './lib/assistant/assistant-routing.js';
 import { projectStore } from './lib/projects/index.js';
@@ -427,7 +429,8 @@ watch(
 </script>
 
 <template>
-  <div class="app-frame">
+  <div class="app-frame" :class="{ 'app-frame--messages': route.name === 'direct-messages' }">
+    <AppStatusBanner />
     <a v-if="showChrome" class="skip-link" href="#main-content" tabindex="0" @click.prevent="skipToMain">Skip to main content</a>
     <nav v-if="showChrome" class="navbar navbar-expand-lg navbar-light bg-light">
       <div class="container-fluid">
@@ -436,10 +439,13 @@ watch(
           <span class="app-topbar__wordmark">OdinPMP</span>
         </RouterLink>
 
-        <!-- The one bell. On a phone it stays outside the collapsed menu, so the count shows without
-             opening it; on wide screens it moves into its slot after search. -->
+        <!-- Keep messages and notifications visible when the phone menu is closed. -->
         <Teleport defer to="#notifications-bell-slot" :disabled="!wideTopBar">
-          <NotificationBell class="app-topbar__bell" :class="wideTopBar ? '' : 'ms-auto me-2'" />
+          <RouterLink class="theme-toggle app-messages-link me-2" :class="{ 'ms-auto': !wideTopBar }"
+            :to="messagesRoute()" aria-label="Direct messages" title="Direct messages" @click="closeMenus">
+            <i class="bi bi-envelope" aria-hidden="true"></i>
+          </RouterLink>
+          <NotificationBell :class="{ 'me-2': !wideTopBar }" />
         </Teleport>
 
         <button
@@ -700,6 +706,7 @@ watch(
       @dismiss="handleAssistantDismiss"
     />
 
+    <FileQuickActions />
     <ApiWorkingIndicator />
   </div>
 </template>
@@ -736,6 +743,12 @@ watch(
 .app-search__result-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-search__result-detail { grid-column: 2; overflow: hidden; color: var(--muted); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
 .app-search__key { position: absolute; top: 50%; right: 0.5rem; padding: 0.05rem 0.3rem; border: 1px solid var(--line); border-radius: 0.3rem; background: var(--surface-soft); color: var(--muted); font-size: 0.68rem; transform: translateY(-50%); pointer-events: none; }
+.app-frame--messages { height: 100dvh; min-height: 0; display: flex; flex-direction: column; }
+.app-frame--messages > .navbar { flex: none; }
+.app-frame--messages > .app-main { display: grid; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
+.app-messages-link { flex: none; text-decoration: none; }
+.app-frame--messages .app-messages-link { color: var(--accent); background: var(--surface-soft); border-color: var(--accent); }
+.app-topbar__bell:not(:empty) { display: flex; align-items: center; }
 .app-topbar__bell:empty { display: none; }
 @media (max-width: 991.98px) {
   .app-search__key { display: none; }

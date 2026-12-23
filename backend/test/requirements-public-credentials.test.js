@@ -73,6 +73,7 @@ test('other spellings of a token, and requests that fail before routing, are red
 test('redactCredentialUrl redacts the segment after a credential mount by position, and only there', () => {
   const cases = [
     ['/api/public/requirements/abc/topics/t1?x=1', '/api/public/requirements/[redacted]/topics/t1?x=1'],
+    ['/api/public/access/abc/link-titles', '/api/public/access/[redacted]/link-titles'],
     ['/api/public/requirements//abc', '/api/public/requirements//[redacted]'],
     ['//api/public/requirement%73/a%62c/rounds?ref=abc&ref2=a%62c&q=other', '//api/public/requirement%73/[redacted]/rounds?ref=[redacted]&ref2=[redacted]&q=other'],
     ['/api/public/requirements-uploads/tok', '/api/public/requirements-uploads/[redacted]'],
@@ -80,6 +81,8 @@ test('redactCredentialUrl redacts the segment after a credential mount by positi
     ['/api/public/requirements', '/api/public/requirements'],
     ['/api/projects/p1/requirements/topics/t1', '/api/projects/p1/requirements/topics/t1'],
     ['/api/public/ticket-intake/tok', '/api/public/ticket-intake/[redacted]'],
+    ['/api/file-transfers/files/tok/Document.docx', '/api/file-transfers/files/[redacted]/Document.docx'],
+    ['/api/file-transfers/parts/tok', '/api/file-transfers/parts/[redacted]'],
     ['/api/public/ticket-mail/inbound', '/api/public/ticket-mail/inbound'],
     ['/api/public/requirements/%E0%A4%A', '/api/public/requirements/[redacted]'],
   ];

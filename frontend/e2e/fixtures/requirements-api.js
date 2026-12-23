@@ -849,6 +849,11 @@ export async function installRequirementsApi(page, scenario = defaultRequirement
       if (mode === 'no-input') {
         return json(route, { ok: true, outcome: 'no-input', run: null, summary: fullSummaryView(topic), summaryStatus: summaryStatusOf(topic), topicId: topic.id });
       }
+      if (mode === 'queued') {
+        // A run that goes on in the background; the test pushes the summary event.
+        topic.summaryStatus = { ...summaryStatusOf(topic), refreshPending: true };
+        return json(route, { ok: true, outcome: 'queued', run: null, summary: fullSummaryView(topic), summaryStatus: summaryStatusOf(topic), topicId: topic.id });
+      }
       if (mode === 'failed') {
         topic.summaryStatus = { lastAttemptAt: at, lastAttemptStatus: 'failed', refreshPending: false };
         return json(route, { ok: true, outcome: 'failed', run: { createdAt: at, failureReason: 'ai_request_failed', id: `run-${topic.id}-failed`, status: 'failed' }, summary: fullSummaryView(topic), summaryStatus: summaryStatusOf(topic), topicId: topic.id });

@@ -48,7 +48,9 @@ test('the page context names what the user is looking at', () => {
 test('attachments accept text files and images only, and prompts fit the page', () => {
   assert.equal(attachmentKind({ name: 'notes.md', type: '' }), 'text');
   assert.equal(attachmentKind({ name: 'shot.png', type: 'image/png' }), 'image');
-  assert.equal(attachmentKind({ name: 'contract.pdf', type: 'application/pdf' }), null);
+  assert.equal(attachmentKind({ name: 'contract.pdf', type: 'application/pdf' }), 'document');
+  assert.equal(attachmentKind({ name: 'budget.xlsx', type: '' }), 'document');
+  assert.equal(attachmentKind({ name: 'old.doc', type: 'application/msword' }), null);
   assert.equal(suggestedPrompts({}).length, 3);
   assert.ok(suggestedPrompts({ projectName: 'Shop', view: 'the Kanban board' }).some((prompt) => /board/.test(prompt)));
   assert.ok(suggestedPrompts({ projectName: 'Shop' })[0].includes('Shop'));

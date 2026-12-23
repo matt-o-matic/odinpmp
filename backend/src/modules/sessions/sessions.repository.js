@@ -133,6 +133,11 @@ export function createInMemorySessionsRepository(seed = []) {
       state.tokens.splice(index, 1);
       return true;
     },
+    async killAllSessions({ userId }) {
+      const before = state.tokens.length;
+      state.tokens = state.tokens.filter((row) => row.userId !== userId);
+      return before - state.tokens.length;
+    },
     async revokeToken({ token }) {
       const before = state.tokens.length;
       state.tokens = state.tokens.filter((row) => row.token !== token);
@@ -337,6 +342,10 @@ export function createMysqlSessionsRepository({ pool }) {
       );
 
       return result.affectedRows > 0;
+    },
+    async killAllSessions({ userId }) {
+      const [result] = await pool.execute('DELETE FROM tokens WHERE user_id = ?', [userId]);
+      return result.affectedRows;
     },
     async revokeToken({ token }) {
       const [result] = await pool.execute('DELETE FROM tokens WHERE token = ?', [String(token ?? '')]);

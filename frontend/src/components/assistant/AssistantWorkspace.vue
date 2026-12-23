@@ -331,6 +331,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown));
               :allow-web-research="chat?.settings?.allowWebResearch !== false"
               :disabled="state.chatLoading"
               :placeholder="projectName ? 'Ask a question or say what to change…' : 'Ask about your work, or start a new project…'"
+              :project-id="projectId"
               :working="working"
               @send="send"
               @stop="assistantStore.cancel().catch(() => null)"

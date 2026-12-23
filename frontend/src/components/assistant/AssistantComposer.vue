@@ -1,14 +1,21 @@
 <script setup>
-import { nextTick, ref } from 'vue';
+import { computed, nextTick, ref, useId } from 'vue';
 
-import { readAttachment } from '../../lib/assistant/assistant-format.js';
+import { apiClient, authSession } from '../../lib/auth/index.js';
+import { ATTACHMENT_ACCEPT, prepareUpload } from '../../lib/assistant/assistant-format.js';
+import { fileToBase64 } from '../../lib/projects/project-files.js';
+import FilePickerDialog from '../channels/FilePickerDialog.vue';
 
 // Where the user writes: Enter sends, Shift+Enter adds a line, files can be attached or dropped,
-// and Stop ends a turn in progress.
+// and Stop ends a turn in progress. A picked file uploads at once:
+// Word, Excel, PowerPoint, PDF, text and images, kept 72 hours so the assistant can file them.
+// In a chat about a project, files already in the project can be attached too.
 const props = defineProps({
   allowWebResearch: { default: true, type: Boolean },
   disabled: { default: false, type: Boolean },
   placeholder: { default: 'Ask about this project, or tell the assistant what to do…', type: String },
+  // The chat's project, for Choose from project files; null for a chat without one.
+  projectId: { default: null, type: String },
   working: { default: false, type: Boolean },
 });
 const emit = defineEmits(['send', 'stop', 'toggle-web']);
@@ -19,6 +26,12 @@ const attachError = ref('');
 const dragging = ref(false);
 const input = ref(null);
 const fileInput = ref(null);
+const choosing = ref(false);
+const uid = useId();
+const MAX_FILES = 6;
+let sequence = 0;
+const uploading = computed(() => attachments.value.some((entry) => entry.status === 'uploading'));
+const room = computed(() => MAX_FILES - attachments.value.length);
 
 function resize() {
   const element = input.value;
@@ -27,20 +40,41 @@ function resize() {
   element.style.height = `${Math.min(element.scrollHeight, 240)}px`;
 }
 
+function update(key, change) {
+  attachments.value = attachments.value.map((entry) => (entry.key === key ? { ...entry, ...change } : entry));
+}
+
 async function addFiles(files) {
   attachError.value = '';
-  for (const file of [...files].slice(0, 6 - attachments.value.length)) {
+  const picked = [...files];
+  if (picked.length > room.value) attachError.value = `A message takes up to ${MAX_FILES} files.`;
+  await Promise.all(picked.slice(0, room.value).map(async (file) => {
+    const key = `upload-${++sequence}`;
+    attachments.value = [...attachments.value, { key, mimeType: file.type, name: file.name, size: file.size, source: 'upload', status: 'uploading' }];
     try {
-      attachments.value = [...attachments.value, await readAttachment(file)];
+      const payload = await prepareUpload(file, { toBase64: fileToBase64 });
+      const { upload } = await apiClient.uploadAssistantFile({ contentType: payload.contentType, contentsBase64: payload.contentsBase64, fileName: payload.fileName }, authSession.state.token);
+      update(key, { mimeType: upload.contentType, size: upload.size, status: 'ready', unreadable: !upload.readable, uploadId: upload.id });
     } catch (error) {
-      attachError.value = error.message;
+      attachments.value = attachments.value.filter((entry) => entry.key !== key);
+      attachError.value = error?.message ?? `${file.name} could not be attached.`;
     }
-  }
+  }));
+}
+
+function addProjectFiles(files) {
+  choosing.value = false;
+  attachError.value = '';
+  const taken = new Set(attachments.value.map((entry) => entry.fileId).filter(Boolean));
+  const added = files.filter((file) => !taken.has(file.id)).slice(0, room.value)
+    .map((file) => ({ fileId: file.id, key: `file-${file.id}`, mimeType: file.contentType, name: file.fileName, size: file.fileSize, source: 'project', status: 'ready' }));
+  attachments.value = [...attachments.value, ...added];
+  nextTick(() => input.value?.focus());
 }
 
 function send() {
-  if (props.disabled || props.working || !text.value.trim()) return;
-  emit('send', { attachments: attachments.value, message: text.value.trim() });
+  if (props.disabled || props.working || uploading.value || !text.value.trim()) return;
+  emit('send', { attachments: attachments.value.filter((entry) => entry.status === 'ready'), message: text.value.trim() });
   text.value = '';
   attachments.value = [];
   attachError.value = '';
@@ -78,10 +112,12 @@ defineExpose({
     @drop.prevent="handleDrop"
   >
     <ul v-if="attachments.length" class="composer__files" aria-label="Attached files">
-      <li v-for="(file, index) in attachments" :key="`${file.name}-${index}`" class="composer__file">
-        <i class="bi" :class="file.dataUrl ? 'bi-image' : 'bi-file-earmark-text'" aria-hidden="true"></i>
+      <li v-for="file in attachments" :key="file.key" class="composer__file">
+        <span v-if="file.status === 'uploading'" class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+        <i v-else class="bi" :class="file.source === 'project' ? 'bi-folder2-open' : /^image\//.test(file.mimeType ?? '') ? 'bi-image' : 'bi-file-earmark-text'" aria-hidden="true"></i>
         <span>{{ file.name }}</span>
-        <button type="button" class="composer__file-remove" :aria-label="`Remove ${file.name}`" @click="attachments = attachments.filter((_, position) => position !== index)">
+        <span class="composer__file-note">{{ file.status === 'uploading' ? 'Uploading…' : file.source === 'project' ? 'From the project' : file.unreadable ? 'Text could not be read' : '' }}</span>
+        <button type="button" class="composer__file-remove" :aria-label="`Remove ${file.name}`" @click="attachments = attachments.filter((entry) => entry.key !== file.key)">
           <i class="bi bi-x" aria-hidden="true"></i>
         </button>
       </li>
@@ -101,8 +137,17 @@ defineExpose({
     ></textarea>
     <div class="composer__bar">
       <div class="composer__options">
-        <input ref="fileInput" class="visually-hidden" type="file" multiple accept="image/*,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log" tabindex="-1" aria-hidden="true" @change="addFiles($event.target.files); $event.target.value = ''" />
-        <button class="composer__chip" type="button" :disabled="disabled || attachments.length >= 6" aria-label="Attach files" title="Attach text files or images" @click="fileInput?.click()">
+        <input ref="fileInput" class="visually-hidden" type="file" multiple :accept="ATTACHMENT_ACCEPT" tabindex="-1" aria-hidden="true" @change="addFiles($event.target.files); $event.target.value = ''" />
+        <div v-if="projectId" class="dropdown">
+          <button :id="`${uid}-attach`" class="composer__chip" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Attach files" :disabled="disabled || room <= 0">
+            <i class="bi bi-paperclip" aria-hidden="true"></i>
+          </button>
+          <ul class="dropdown-menu composer__menu" :aria-labelledby="`${uid}-attach`">
+            <li><button class="dropdown-item composer__menu-item" type="button" @click="fileInput?.click()"><i class="bi bi-upload" aria-hidden="true"></i> Upload from computer</button></li>
+            <li><button class="dropdown-item composer__menu-item" type="button" @click="choosing = true"><i class="bi bi-folder2-open" aria-hidden="true"></i> Choose from project files</button></li>
+          </ul>
+        </div>
+        <button v-else class="composer__chip" type="button" :disabled="disabled || room <= 0" aria-label="Attach files" @click="fileInput?.click()">
           <i class="bi bi-paperclip" aria-hidden="true"></i>
         </button>
         <button class="composer__chip" :class="{ 'composer__chip--on': allowWebResearch }" type="button" aria-label="Web research" :aria-pressed="allowWebResearch" :disabled="disabled" @click="emit('toggle-web', !allowWebResearch)">
@@ -113,15 +158,28 @@ defineExpose({
       <button v-if="working" class="btn btn-outline-danger composer__send" type="button" @click="emit('stop')">
         <i class="bi bi-stop-fill" aria-hidden="true"></i> Stop
       </button>
-      <button v-else class="btn btn-primary composer__send" type="submit" :disabled="disabled || !text.trim()" aria-label="Send">
+      <button v-else class="btn btn-primary composer__send" type="submit" :disabled="disabled || uploading || !text.trim()" aria-label="Send">
         <i class="bi bi-arrow-up" aria-hidden="true"></i>
         <span class="composer__send-label">Send</span>
       </button>
     </div>
+    <FilePickerDialog
+      v-if="projectId"
+      :limit="room"
+      :open="choosing"
+      :project-id="projectId"
+      :taken="attachments.map((entry) => entry.fileId).filter(Boolean)"
+      :token="authSession.state.token"
+      @close="choosing = false"
+      @pick="addProjectFiles"
+    />
   </form>
 </template>
 
 <style scoped>
+.composer__file-note { color: var(--muted); font-size: 0.75rem; }
+.composer__file-note:empty { display: none; }
+.composer__menu-item { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; }
 .composer {
   background: var(--surface);
   border: 1px solid var(--line-strong);

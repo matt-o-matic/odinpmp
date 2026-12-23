@@ -101,7 +101,7 @@ export const fileUploadCompleteSchema = z.object({
 
 export const fileDownloadUrlQuerySchema = z.object({
   agentView: z.enum(['0', '1']).optional(),
-  disposition: z.enum(['attachment', 'inline']).optional(),
+  disposition: z.enum(['attachment', 'inline', 'office']).optional(),
   version: versionNumber,
 });
 

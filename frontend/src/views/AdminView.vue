@@ -549,6 +549,23 @@ async function removeUser(userId) {
   }
 }
 
+// Emails the member a link to set a new password. Admins never see the link.
+async function sendPasswordReset(user) {
+  if (!authSession.state.token) return;
+  busy.value = true;
+  errorMessage.value = '';
+  successMessage.value = '';
+
+  try {
+    await apiClient.sendTenantPasswordReset({ userId: user.id }, authSession.state.token);
+    successMessage.value = `Password reset email sent to ${user.email}. The link works for 24 hours.`;
+  } catch (error) {
+    errorMessage.value = error.message ?? 'Unable to send the password reset email.';
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function sendInvite() {
   if (!authSession.state.token) return;
   if (!inviteForm.email.trim()) return;
@@ -974,7 +991,16 @@ onMounted(async () => {
                               {{ user.twoFA ? 'On' : 'Off' }}
                             </span>
                           </td>
-                          <td class="text-end">
+                          <td class="text-end text-nowrap">
+                            <button
+                              v-if="user.authMethod === 'basic'"
+                              class="btn btn-sm btn-outline-secondary me-1"
+                              type="button"
+                              :disabled="busy"
+                              @click="sendPasswordReset(user)"
+                            >
+                              Send password reset
+                            </button>
                             <button class="btn btn-sm btn-outline-danger" type="button" :disabled="busy" @click="removeUser(user.id)">
                               Remove
                             </button>

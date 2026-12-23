@@ -37,7 +37,7 @@ import { createInMemoryAccessRepository } from './modules/access/access.reposito
 import { createInMemoryGuestSessionsRepository } from './modules/guests/guest-sessions.repository.js';
 import { createChannelGuestsRouter, createGuestRouter } from './modules/guests/guests.routes.js';
 import { createGuestNotificationDirectory } from './modules/guests/guest-notifications.js';
-import { createPublicAccessRouter } from './modules/access/access.routes.js';
+import { createPublicAccessResumeRouter, createPublicAccessRouter } from './modules/access/access.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createInMemorySessionsRepository } from './modules/sessions/sessions.repository.js';
 import { createInMemoryAssistantRepository } from './modules/assistant/assistant.repository.js';
@@ -58,6 +58,10 @@ import { createTenantsRouter } from './modules/tenants/tenants.routes.js';
 import { createInMemoryJoinRequestsRepository } from './modules/tenants/join-requests.repository.js';
 import { createJoinRequestAdminRouter, createWorkspaceAccessRouter } from './modules/tenants/join-requests.routes.js';
 import { createInMemoryEmailChangeRepository } from './modules/users/email-change.js';
+import { createInMemoryPasswordResetRepository } from './modules/auth/password-reset.js';
+import { chatUploadInput, createInMemoryChatUploadStorage, createInMemoryChatUploadsRepository } from './modules/assistant/chat-uploads.js';
+import { createChatUploadsRouter } from './modules/assistant/chat-uploads.routes.js';
+import { createPasswordResetAdminRouter, createPasswordResetRouter } from './modules/auth/password-reset.routes.js';
 import { createEmailChangeRouter, createUsersRouter } from './modules/users/users.routes.js';
 import { createVaultRouter } from './modules/vault/vault.routes.js';
 import { createChannelFileEventsMiddleware } from './modules/channels/channel-events.js';
@@ -68,6 +72,7 @@ import { createChannelNotificationLevelRouter, createMemberNotificationsRouter }
 import { createNotificationsService } from './modules/notifications/notifications.service.js';
 import { createPushSender } from './modules/notifications/web-push.js';
 import { createChatRouter } from './modules/chat/chat.routes.js';
+import { createLinkTitleResolver } from './modules/chat/link-titles.js';
 import { createFileTransferRouter } from './modules/vault/large-files.routes.js';
 import { createTransferSigner } from './modules/vault/large-files.service.js';
 import { createInMemorySigningRepository } from './modules/signing/signing.repository.js';
@@ -186,6 +191,8 @@ export function createApp(deps = {}) {
   app.use('/api/public/inbound-mail', createInboundMailBodyParser({ inboundMailWebhookSecret: deps.inboundMailWebhookSecret }));
   // Assistant messages can carry attached files and images.
   app.use('/api/assistant/chats', express.json({ limit: 12 * 1024 * 1024 }));
+  // Uploads to the assistant: up to 15 MB of file as base64 (chat-uploads.js).
+  app.use('/api/assistant/uploads', express.json({ limit: 22 * 1024 * 1024 }));
   app.use(express.json({ limit: Number(deps.jsonBodyLimitBytes ?? 1024 * 1024) }));
   app.use((request, response, next) => {
     const incomingRequestId = String(request.headers['x-request-id'] ?? '').trim();
@@ -236,6 +243,9 @@ export function createApp(deps = {}) {
   const mentionsRepository = deps.mentionsRepository ?? createInMemoryMentionsRepository();
   const plansRepository = deps.plansRepository ?? createInMemoryPlansRepository({ requirementsRepository });
   const emailChangeRepository = deps.emailChangeRepository ?? createInMemoryEmailChangeRepository();
+  const passwordResetRepository = deps.passwordResetRepository ?? createInMemoryPasswordResetRepository();
+  const chatUploadsRepository = deps.chatUploadsRepository ?? createInMemoryChatUploadsRepository();
+  const chatUploadStorage = deps.chatUploadStorage ?? createInMemoryChatUploadStorage();
   const joinRequestsRepository = deps.joinRequestsRepository
     ?? (deps.authRepository?.state ? createInMemoryJoinRequestsRepository({ authRepository: deps.authRepository }) : null);
   const enterpriseOidcService = deps.enterpriseOidcService ?? createEnterpriseOidcService({ authRepository: deps.authRepository, callbackBaseUrl: deps.backendPublicUrl ?? deps.frontendAppUrl ?? 'http://localhost:3001', identityRepository, oidcClient: deps.oidcClient, secretResolver: deps.oidcSecretResolver, sessionsRepository, tenantsRepository: deps.tenantsRepository, tokenService: deps.tokenService });
@@ -256,7 +266,8 @@ export function createApp(deps = {}) {
   app.locals.mcpOAuthRepository = deps.mcpOAuthRepository ?? createInMemoryMcpOAuthRepository();
   if (deps.mcpPublicUrl) {
     const oauth = createMcpOAuthService({ repository: app.locals.mcpOAuthRepository,
-      platformRepository, authRepository: deps.authRepository, identityRepository, resourceUrl: deps.mcpPublicUrl });
+      platformRepository, authRepository: deps.authRepository, identityRepository, resourceUrl: deps.mcpPublicUrl,
+      njovuRedirectUris: deps.mcpNjovuRedirectUris ?? [] });
     app.locals.mcpOAuthService = oauth;
     app.use(createMcpHttpRouter({ oauth, resourceUrl: deps.mcpPublicUrl, frontendAppUrl: deps.frontendAppUrl ?? 'http://localhost:5173/app',
       allowedOrigins: deps.mcpAllowedOrigins ?? [], authRepository: deps.authRepository, tokenService: deps.tokenService, projectRepository: deps.projectRepository,
@@ -335,6 +346,7 @@ export function createApp(deps = {}) {
   });
   const agentChatService = deps.agentChatService ?? createAgentChatService({
     agentConfig: deps.assistantAgent ?? {},
+    chatUploads: { input: (user, uploadId) => chatUploadInput({ chatUploadStorage, chatUploadsRepository }, user, uploadId) },
     chatsRepository: agentChatsRepository,
     domainEventOutboxRepository,
     governanceRepository,
@@ -441,6 +453,7 @@ export function createApp(deps = {}) {
   });
   const resolvedDeps = {
     ...deps,
+    resolveLinkTitles: createLinkTitleResolver(deps),
     accessRepository,
     guestSessionsRepository,
     assistantRepository,
@@ -496,6 +509,9 @@ export function createApp(deps = {}) {
     sessionsRepository,
     joinRequestsRepository,
     emailChangeRepository,
+    passwordResetRepository,
+    chatUploadsRepository,
+    chatUploadStorage,
   };
   // The AI Workspace administers requirements topics through the bridge.
   // Guests see their pursuit tasks through the pursuit board's visibility rule (guest-tasks.js).
@@ -596,7 +612,9 @@ export function createApp(deps = {}) {
 
   app.use(createSystemRouter(resolvedDeps));
   app.use('/api/auth/sso', createEnterpriseOidcRouter(resolvedDeps));
+  app.use('/api/auth/password-reset', createPasswordResetRouter(resolvedDeps));
   app.use('/api/auth', createAuthRouter(resolvedDeps));
+  app.use('/api/assistant/uploads', createChatUploadsRouter(resolvedDeps));
   app.use('/api/assistant', createAssistantRouter(resolvedDeps));
   app.use('/api/agent-goals', createAgentGoalsRouter({ ...resolvedDeps, agentExecutionRepository }));
   app.use('/api/home', createHomeRouter({ ...resolvedDeps, agentExecutionRepository }));
@@ -668,6 +686,7 @@ export function createApp(deps = {}) {
   app.use('/api/public/clarification-mail', createPublicClarificationMailRouter(resolvedDeps));
   app.use('/api/public/requirements', createPublicRequirementsRouter(resolvedDeps));
   app.use('/api/public/access', createPublicAccessRouter(resolvedDeps));
+  app.use('/api/public/access-resume', createPublicAccessResumeRouter(resolvedDeps));
   // Channel guests' own routes. Their session works here only.
   app.use('/api/guest', createGuestRouter({ ...resolvedDeps, liveEventBus }));
   app.use('/api/public/requirements-uploads', createPublicPackageUploadRouter(resolvedDeps));
@@ -698,6 +717,8 @@ export function createApp(deps = {}) {
     app.use('/api/workspace-access', createWorkspaceAccessRouter(resolvedDeps));
     app.use('/api/tenants/user-requests', createJoinRequestAdminRouter(resolvedDeps));
   }
+  // Before the tenants router, whose sign-in check refuses MCP credentials.
+  app.use('/api/tenants/password-resets', createPasswordResetAdminRouter(resolvedDeps));
   app.use('/api/tenants', createTenantsRouter(resolvedDeps));
   app.use('/api/account/email-change', createEmailChangeRouter(resolvedDeps));
   app.use('/api/users', createUsersRouter(resolvedDeps));

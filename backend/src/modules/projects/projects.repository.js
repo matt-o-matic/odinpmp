@@ -1489,7 +1489,8 @@ export function createInMemoryProjectsRepository({
   }
 
   // skipUserIds: people the text already mentioned before this save, who were emailed then.
-  async function queueMentionEmails({ html, projectId, skipUserIds = [], targetId, targetType, userId }) {
+  // commenterName: the author's name when they have no login (a task access link).
+  async function queueMentionEmails({ commenterName = '', html, projectId, skipUserIds = [], targetId, targetType, userId }) {
     if (!mailRepository || typeof mailRepository.queueMail !== 'function') {
       recordMentionEvent({ html, projectId, source: 'mention-detected', targetId, targetType, userId });
       return;
@@ -1501,7 +1502,7 @@ export function createInMemoryProjectsRepository({
     }
     const project = state.projects.find((row) => row.id === projectId) ?? null;
     const commenter = authRepository?.state?.users?.find((entry) => entry.id === userId)
-      ?? { id: userId, name: 'Unknown user', email: '', timezone: 'UTC' };
+      ?? { id: userId, name: commenterName || 'Unknown user', email: '', timezone: 'UTC' };
     const projectName = project?.name ?? 'Project';
     const optOuts = await findEmailOptOuts({ kind: 'mentions', read: (query) => readUserPreferencesMemory(authRepository?.state?.users, query), userIds: spans.map((span) => span.userId) });
 
@@ -2668,6 +2669,7 @@ export function createInMemoryProjectsRepository({
       state.comments.push(savedComment);
       changeLog.append([commentChange({ action: 'create', actorId: user.id, comment: savedComment, projectId, tenantId })]);
       await queueMentionEmails({
+        commenterName: user.name,
         html: savedComment.comment,
         projectId,
         targetId,
@@ -2693,6 +2695,7 @@ export function createInMemoryProjectsRepository({
       changeLog.append([commentChange({ action: 'update', actorId: user.id, comment, projectId, tenantId })]);
 
       await queueMentionEmails({
+        commenterName: user.name,
         html: comment.comment,
         projectId,
         targetId: comment.targetId,
@@ -4285,7 +4288,8 @@ export function createMysqlProjectsRepository({ fileScanner, fileStorage, fronte
     };
   }
 
-  async function queueMentionEmailsMysql({ html, projectId, skipUserIds = [], targetId, targetType, tenantId, userId }) {
+  // commenterName: the author's name when they have no login (a task access link).
+  async function queueMentionEmailsMysql({ commenterName = '', html, projectId, skipUserIds = [], targetId, targetType, tenantId, userId }) {
     if (!mailRepository || typeof mailRepository.queueMail !== 'function') {
       return;
     }
@@ -4312,7 +4316,7 @@ export function createMysqlProjectsRepository({ fileScanner, fileStorage, fronte
           email: commenterRows[0].email ?? '',
           timezone: commenterRows[0].timezone ?? 'UTC',
         }
-      : { id: userId, name: 'Unknown user', email: '', timezone: 'UTC' };
+      : { id: userId, name: commenterName || 'Unknown user', email: '', timezone: 'UTC' };
 
     async function resolveTargetNames() {
       if (!targetType || targetType === 'project') {
@@ -8028,6 +8032,7 @@ export function createMysqlProjectsRepository({ fileScanner, fileStorage, fronte
 
       if (saved) {
         await safeQueueMentionEmailsMysql({
+          commenterName: user?.name ?? '',
           html: saved.comment,
           projectId,
           targetId,
@@ -8100,6 +8105,7 @@ export function createMysqlProjectsRepository({ fileScanner, fileStorage, fronte
 
       if (saved) {
         await safeQueueMentionEmailsMysql({
+          commenterName: user?.name ?? '',
           html: saved.comment,
           projectId,
           targetId: saved.targetId,

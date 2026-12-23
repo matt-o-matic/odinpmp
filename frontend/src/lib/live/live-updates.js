@@ -8,6 +8,17 @@
 
 export const WORKSPACE_CHANGED_EVENT = 'workspace.changed';
 
+// The app's connection watch (lib/app/app-status.js): a dropped stream tells it, and when the
+// backend answers again every stream waiting to retry reconnects at once.
+let reportStreamTrouble = null;
+const backListeners = new Set();
+export function watchStreamTrouble(handler) {
+  reportStreamTrouble = handler;
+}
+export function serverIsBack() {
+  for (const listener of [...backListeners]) listener();
+}
+
 export function createLiveUpdates({
   accept = () => true,
   debounceMs = 300,
@@ -49,6 +60,7 @@ export function createLiveUpdates({
   function scheduleReconnect() {
     if (stopped || retryTimer) return;
     stopStream = null;
+    reportStreamTrouble?.();
     const delay = retryDelaysMs[Math.min(attempts, retryDelaysMs.length - 1)];
     attempts += 1;
     retryTimer = timers.set(() => {
@@ -82,10 +94,21 @@ export function createLiveUpdates({
     });
   }
 
+  // The backend is back: a stream waiting out its backoff reconnects now.
+  function reconnectNow() {
+    if (stopped || !retryTimer) return;
+    timers.clear(retryTimer);
+    retryTimer = null;
+    attempts = 0;
+    connect(true);
+  }
+  backListeners.add(reconnectNow);
+
   connect(false);
 
   return () => {
     stopped = true;
+    backListeners.delete(reconnectNow);
     stopStream?.();
     timers.clear(debounceTimer);
     timers.clear(retryTimer);

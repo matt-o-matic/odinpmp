@@ -49,6 +49,22 @@ export function directRoute(conversationId, { postId = '' } = {}) {
   return { name: 'chat-direct', params: { conversationId }, query: postId ? { post: postId } : {} };
 }
 
+export function messagesRoute(conversationId = '') {
+  return { name: 'direct-messages', params: { conversationId } };
+}
+
+// The server also uses these links for email and push. Only Odin's own bell
+// translates chat destinations to the equivalent screen under the top bar.
+export function bellDestination(router, path) {
+  if (router.currentRoute.value.meta.chatLayout) return path;
+  const { name, params, query } = router.resolve(path);
+  if (name === 'chat-channel') {
+    return { name: 'project-channels', params: { projectId: params.projectId }, query: { ...query, channel: params.channelId } };
+  }
+  if (name === 'chat-direct') return { ...messagesRoute(params.conversationId), query };
+  return path;
+}
+
 /** Where a post in Mentions or Threads opens: its channel or conversation, scrolled to its thread. */
 export function placeRoute(place, post) {
   const postId = post?.parentId || post?.id || '';

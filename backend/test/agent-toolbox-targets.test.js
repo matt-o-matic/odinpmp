@@ -58,11 +58,19 @@ test('what a tool is for and whether it asks first come from its catalog entry',
     for (const name of group.operations) assert.ok(catalog.has(name), `${name} in the keyword groups is not a catalog tool`);
   }
   // Removing members, inviting and publishing ask first because the catalog says so.
-  for (const name of ['odin_delete_requirement_topic', 'odin_revoke_stakeholder_link', 'odin_send_stakeholder_invitation', 'odin_assign_clarification', 'odin_publish_round', 'odin_update_round_reviewers']) {
+  for (const name of ['odin_delete_requirement_topic', 'odin_revoke_stakeholder_link', 'odin_send_stakeholder_invitation', 'odin_publish_round', 'odin_update_round_reviewers']) {
     assert.equal(catalog.get(name).confirm, true, name);
     assert.equal(toolNeedsConfirmation(name, { projectId: 'project-1' }), true, name);
   }
   assert.equal(toolNeedsConfirmation('odin_update_project_members', { input: { remove: ['user-2'] }, projectId: 'project-1' }), true);
+  // Clarification assignments ask first only when they email a stakeholder (an invitation
+  // digest), and a batch asks once; previews never ask. Assigning project members runs at once.
+  const owners = [{ clarificationId: 'a', owner: { actorId: 'user-2', actorType: 'user' } }, { clarificationId: 'b', owner: { actorId: 'user-2', actorType: 'user' } }];
+  assert.equal(toolNeedsConfirmation('odin_assign_clarification', { clarificationId: 'a', confirmInvitationEmails: [], owner: owners[0].owner, projectId: 'project-1' }), false);
+  assert.equal(toolNeedsConfirmation('odin_assign_clarification', { clarificationId: 'a', confirmInvitationEmails: ['stakeholder-1'], projectId: 'project-1' }), true);
+  assert.equal(toolNeedsConfirmation('odin_assign_clarifications', { assignments: owners, confirmInvitationEmails: [], projectId: 'project-1' }), false);
+  assert.equal(toolNeedsConfirmation('odin_assign_clarifications', { assignments: owners, confirmInvitationEmails: ['stakeholder-1'], projectId: 'project-1' }), true);
+  assert.equal(toolNeedsConfirmation('odin_preview_clarification_assignments', { assignments: [{ clarificationId: 'a', owner: null }], projectId: 'project-1' }), false);
   assert.equal(toolNeedsConfirmation('odin_update_project_members', { input: { add: [{ role: 'contributor', userId: 'user-2' }] }, projectId: 'project-1' }), false);
   // The words triage and search match against: "start sprint 2" reaches the activate tool.
   assert.equal(catalog.get('odin_activate_sprint').purpose, 'Start a sprint, making it the active sprint.');

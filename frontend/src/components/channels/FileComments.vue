@@ -1,18 +1,23 @@
 <script setup>
-import { computed, reactive, ref, useId, watch } from 'vue';
+import { computed, provide, reactive, ref, useId, watch } from 'vue';
+
+import { POST_FILES_KEY } from '../../lib/channels/attachments.js';
 
 import { useChannelApi } from '../../lib/channels/channel-api.js';
 import { channelErrorMessage, upsertPost } from '../../lib/channels/channels.js';
 import { toggledReactions, withReactions } from '../../lib/channels/reactions.js';
 import RequirementsCommentEditor from '../requirements/RequirementsCommentEditor.vue';
 import RequirementsConfirmDialog from '../requirements/RequirementsConfirmDialog.vue';
+import AttachMenu from './AttachMenu.vue';
+import AttachmentTray from './AttachmentTray.vue';
 import ChannelPost from './ChannelPost.vue';
 
 // The app's API for members; the guest view provides the guest API (lib/channels/channel-api.js).
 const api = useChannelApi();
 
 // A file's one discussion: comments oldest first, each showing the version it was made
-// on, with replies one level deep and the same tags as channel messages.
+// on, with replies one level deep and the same tags as channel messages. A comment can link other
+// files in the project; it does not upload new ones.
 const props = defineProps({
   file: { required: true, type: Object },
   // Moves when someone else changed this file or its comments.
@@ -21,6 +26,13 @@ const props = defineProps({
   token: { default: '', type: String },
 });
 
+provide(POST_FILES_KEY, {
+  comment: true,
+  libraryLink: () => true,
+  liveVersion: () => props.liveVersion,
+  projectId: () => props.projectId,
+  token: () => props.token,
+});
 const uid = useId();
 const comments = ref([]);
 const canComment = ref(false);
@@ -35,6 +47,15 @@ const editingId = ref('');
 const busyId = ref('');
 const removal = reactive({ busy: false, error: '', post: null });
 const composerOpen = computed(() => canComment.value && !replyingToId.value && !editingId.value);
+// Files to link with the comment, as the picker returns them.
+const linked = ref([]);
+const linkedEntries = computed(() => linked.value.map((file) => ({ file: null, fileId: file.id, key: file.id, linked: file, thumbnail: '' })));
+// The picker starts in the file's own channel; a file kept elsewhere starts it on the whole project.
+const pickerChannel = computed(() => ({ id: props.file.targetType === 'channel' ? props.file.targetId : '', name: props.file.targetType === 'channel' ? (props.file.targetName || 'this channel') : 'this channel' }));
+function link(files) {
+  const seen = new Set(linked.value.map((file) => file.id));
+  linked.value = [...linked.value, ...files.filter((file) => file.id !== props.file.id && !seen.has(file.id))].slice(0, 10);
+}
 const mentionables = async () => (await api.passive.listFileMentionables(props.projectId, props.file.id, props.token)).people ?? [];
 let run = 0;
 
@@ -59,12 +80,14 @@ async function load({ quiet = false } = {}) {
 }
 
 async function post() {
-  if (posting.value || !draft.value.trim()) return;
+  if (posting.value || (!draft.value.trim() && !linked.value.length)) return;
   posting.value = true;
   error.value = '';
   try {
-    merge((await api.createFileComment(props.projectId, props.file.id, { body: draft.value }, props.token)).comment);
+    const fileIds = linked.value.map((file) => file.id);
+    merge((await api.createFileComment(props.projectId, props.file.id, { body: draft.value, ...(fileIds.length ? { fileIds } : {}) }, props.token)).comment);
     draft.value = '';
+    linked.value = [];
   } catch (failure) {
     error.value = channelErrorMessage(failure, 'The comment could not be saved.');
   } finally {
@@ -119,6 +142,7 @@ async function confirmRemove() {
 watch(() => `${props.projectId}|${props.file.id}|${props.token}`, () => {
   comments.value = [];
   draft.value = '';
+  linked.value = [];
   void load();
 }, { immediate: true });
 watch(() => `${props.liveVersion}|${props.file.version}`, () => load({ quiet: true }));
@@ -160,8 +184,19 @@ watch(() => `${props.liveVersion}|${props.file.version}`, () => load({ quiet: tr
         :placeholder="`Comment on version ${currentVersion}. Type @ to tag someone.`"
         @submit="post"
       />
+      <AttachmentTray :disabled="posting" :entries="linkedEntries" @remove="(key) => { linked = linked.filter((file) => file.id !== key); }" />
       <div class="file-comments__actions">
-        <button class="primary-button primary-button--compact" type="submit" :disabled="posting || !draft.trim()">{{ posting ? 'Posting…' : 'Post comment' }}</button>
+        <AttachMenu
+          :channel="pickerChannel"
+          :disabled="posting"
+          :limit="10 - linked.length"
+          :project-id="projectId"
+          :taken="[file.id, ...linked.map((entry) => entry.id)]"
+          :token="token"
+          :uploads="false"
+          @link="link"
+        />
+        <button class="primary-button primary-button--compact" type="submit" :disabled="posting || (!draft.trim() && !linked.length)">{{ posting ? 'Posting…' : 'Post comment' }}</button>
       </div>
     </form>
 
@@ -186,5 +221,5 @@ watch(() => `${props.liveVersion}|${props.file.version}`, () => load({ quiet: tr
 .file-comments__note { margin: 0; color: var(--muted); }
 .file-comments__list { display: grid; gap: 0.25rem; margin: 0; padding: 0; }
 .file-comments__form { display: grid; gap: 0.35rem; }
-.file-comments__actions { display: flex; justify-content: flex-end; }
+.file-comments__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
 </style>

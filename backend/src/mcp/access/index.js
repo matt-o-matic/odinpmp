@@ -1,3 +1,4 @@
+import { routes as accounts } from './accounts.js';
 import { routes as billing } from './billing.js';
 import { routes as changes } from './changes.js';
 import { routes as files } from './files.js';
@@ -9,4 +10,4 @@ import { routes as workspace } from './workspace.js';
 
 // The MCP routes added by area, each next to the tools that call it. route-access.js checks these
 // after its own list.
-export const AREA_ROUTES = Object.freeze([...billing, ...changes, ...files, ...resources, ...signing, ...tickets, ...workflow, ...workspace]);
+export const AREA_ROUTES = Object.freeze([...accounts, ...billing, ...changes, ...files, ...resources, ...signing, ...tickets, ...workflow, ...workspace]);

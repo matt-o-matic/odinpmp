@@ -21,6 +21,9 @@ import ChannelNotificationLevel from './ChannelNotificationLevel.vue';
 // `channelId`, this shows that channel alone, without the list.
 const props = defineProps({
   channelId: { default: '', type: String },
+  // Odin Chat: the project the channel is in, shown and linked beside its name.
+  projectName: { default: '', type: String },
+  projectTo: { default: null, type: [Object, String] },
   projectId: { required: true, type: String },
   // Odin Chat's Tasks tab shows an engagement's pursuit board, else the project's board.
   projectKind: { default: 'delivery', type: String },
@@ -113,6 +116,34 @@ function openFile(file) {
   go({ file: file.id, folder: file.folderId ?? undefined, tab: 'files' });
 }
 
+// Post in conversation on the Files tab: the conversation opens with the file in its box.
+const seedFiles = ref([]);
+function postFile(file) {
+  seedFiles.value = [{ contentType: file.contentType, fileName: file.fileName, fileSize: file.fileSize, id: file.id, outside: false, place: file.folderPath || `#${selected.value?.name ?? ''}` }];
+  go({ file: undefined, folder: undefined, tab: undefined });
+}
+
+// Copy link on the Files tab: this screen, on the Files tab, with the file open.
+function fileLink(file) {
+  const query = { ...(embedded.value ? {} : { channel: selected.value?.id }), tab: 'files', file: file.id, ...(file.folderId ? { folder: file.folderId } : {}) };
+  const href = router.resolve({ path: route.path, query }).href;
+  return new URL(href, globalThis.location?.origin ?? 'http://localhost').href;
+}
+
+// How many files the open channel holds, for its Files tab (members; the file tree counts them).
+const fileCounts = ref(new Map());
+async function loadFileCounts() {
+  if (!props.projectId || !token.value || !apiClient.getProjectFileTree) return;
+  try {
+    const tree = await apiClient.passive.getProjectFileTree(props.projectId, token.value);
+    fileCounts.value = new Map((tree.channels ?? []).map((channel) => [channel.id, Number(channel.totalFileCount ?? channel.fileCount ?? 0)]));
+  } catch {
+    // The tab shows without a count.
+  }
+}
+// None for an empty library: the tab says Files alone.
+const tabCount = (entry) => (entry.id === 'files' && selected.value ? fileCounts.value.get(selected.value.id) || null : null);
+
 // ---- Live updates ----
 let stopLive = null;
 function startLive() {
@@ -126,6 +157,7 @@ function startLive() {
     if (batch.reconnected || details.some((event) => event.area === 'members' || event.area === 'posts')) void load({ quiet: true });
     if (batch.reconnected || details.some((event) => event.channelId === current && event.area === 'posts')) live.posts += 1;
     if (batch.reconnected || details.some((event) => event.channelId === current && event.area === 'files')) live.files += 1;
+    if (batch.reconnected || details.some((event) => event.area === 'files')) void loadFileCounts();
   });
   const stopUpdates = createChannelLiveUpdates({ apiClient, getToken: () => authSession.state.token, onChange: deferred.run, projectId: props.projectId });
   stopLive = () => {
@@ -228,6 +260,7 @@ watch(() => `${props.projectId}|${token.value}`, () => {
   channels.value = [];
   loaded.value = false;
   void load();
+  void loadFileCounts();
   startLive();
 }, { immediate: true });
 // An archived channel someone opens by link shows in the list.
@@ -289,15 +322,24 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
         </button>
         <div class="channels__identity">
           <h3 class="channels__name"><i class="bi bi-hash" aria-hidden="true"></i>{{ selected.name }}</h3>
-          <p v-if="selected.description" class="channels__description">{{ selected.description }}</p>
+          <p v-if="projectName || selected.description" class="channels__context">
+            <RouterLink v-if="projectName && projectTo" class="channels__project" :to="projectTo">{{ projectName }}</RouterLink>
+            <span v-else-if="projectName" class="channels__project">{{ projectName }}</span>
+            <span v-if="projectName && selected.description" aria-hidden="true"> · </span>
+            <span v-if="selected.description" class="channels__description">{{ selected.description }}</span>
+          </p>
         </div>
-        <ChannelNotificationLevel v-if="!selected.archivedAt" :channel="selected" :project-id="projectId" :token="token" @update="(level) => setLevel(selected.id, level)" />
-        <button class="ghost-button ghost-button--compact channels__settings" type="button" data-testid="channel-guests-open" @click="openGuests">
-          <i class="bi bi-person-plus" aria-hidden="true"></i> Guests
-        </button>
-        <button v-if="selected.canEdit || selected.canArchive || selected.canSwitchOdin" class="ghost-button ghost-button--compact channels__settings" type="button" @click="openSettings">
-          <i class="bi bi-gear" aria-hidden="true"></i> Channel settings
-        </button>
+        <div class="channels__head-actions">
+          <ChannelNotificationLevel v-if="!selected.archivedAt" compact :channel="selected" :project-id="projectId" :token="token" @update="(level) => setLevel(selected.id, level)" />
+          <button class="channels__icon icon-tip-host" type="button" data-testid="channel-guests-open" :aria-label="`Guests in #${selected.name}`" @click="openGuests">
+            <i class="bi bi-person-plus" aria-hidden="true"></i>
+            <span class="icon-tip icon-tip--below" aria-hidden="true">Guests</span>
+          </button>
+          <button v-if="selected.canEdit || selected.canArchive || selected.canSwitchOdin" class="channels__icon icon-tip-host" type="button" aria-label="Channel settings" @click="openSettings">
+            <i class="bi bi-gear" aria-hidden="true"></i>
+            <span class="icon-tip icon-tip--below icon-tip--end" aria-hidden="true">Channel settings</span>
+          </button>
+        </div>
       </header>
 
       <div v-if="selected.archivedAt" class="channels__archived" role="status">
@@ -317,7 +359,7 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
           :aria-current="tab === entry.id ? 'page' : undefined"
           @click="go({ file: undefined, folder: undefined, tab: entry.id === 'conversation' ? undefined : entry.id, tasks: undefined, view: undefined })"
         >
-          {{ entry.label }}
+          {{ entry.label }}<span v-if="tabCount(entry) !== null" class="channels__tab-count"><span class="visually-hidden">,</span> {{ tabCount(entry) }}<span class="visually-hidden"> files</span></span>
         </button>
       </nav>
 
@@ -330,9 +372,11 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
         :live-version="live.posts"
         :project-id="projectId"
         :seed-draft="seedDraft"
+        :seed-files="seedFiles"
         :token="token"
         @open-file="openFile"
         @read="markRead"
+        @seeded="seedFiles = []"
       />
       <ChannelTasks
         v-else-if="tab === 'tasks'"
@@ -347,11 +391,15 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
         :key="`library-${selected.id}`"
         class="channels__library"
         :channel="selected"
+        :file-link="fileLink"
         :focus-file-id="String(route.query.file ?? '')"
         :folder-id="String(route.query.folder ?? '')"
         :live-version="live.files"
+        :postable="!selected.archivedAt && selected.canPost !== false"
         :project-id="projectId"
         :token="token"
+        @changed="loadFileCounts"
+        @post-file="postFile"
         @update:folder-id="(folderId) => go({ file: undefined, folder: folderId || undefined })"
       />
     </div>
@@ -440,6 +488,7 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
 .channels--embedded { display: flex; flex: 1 1 auto; flex-direction: column; align-items: stretch; min-height: 0; }
 .channels--embedded .channels__pane { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .channels--embedded .channels__library { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.channels--embedded .channels__pane-head { padding-top: 0.75rem; }
 .channels__list { display: grid; gap: 0.35rem; padding: 0.5rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); }
 .channels__list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; padding: 0 0.25rem; }
 .channels__list-title { color: var(--muted); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -458,11 +507,19 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
 .channels__badge { min-width: 1.5rem; padding: 0.05rem 0.45rem; border-radius: 999px; background: var(--accent); color: #fff; font-size: 0.75rem; font-weight: 700; text-align: center; }
 .channels__archived-toggle { display: flex; align-items: center; gap: 0.35rem; min-height: 2.75rem; padding: 0 0.5rem; border: 0; background: transparent; color: var(--muted); font-size: 0.8rem; font-weight: 600; }
 .channels__pane { display: grid; gap: 0.6rem; min-width: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); }
-.channels__pane-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.channels__pane-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .channels__identity { flex: 1 1 12rem; min-width: 0; }
+.channels__context { display: flex; flex-wrap: wrap; gap: 0 0.25rem; margin: 0.1rem 0 0; color: var(--muted); }
+.channels__project { color: var(--accent); font-weight: 600; text-decoration: none; }
+a.channels__project:hover { text-decoration: underline; }
+html.dark .channels__project { color: var(--accent-bright); }
+.channels__head-actions { display: flex; align-items: center; gap: 0.15rem; }
+.channels__icon { display: inline-grid; place-items: center; width: 2.75rem; height: 2.75rem; border: 0; border-radius: 0.375rem; background: transparent; color: var(--ink-soft); font-size: 1.05rem; }
+.channels__icon:hover { background: var(--surface-soft); color: var(--ink); }
+.channels__tab-count { margin-left: 0.15rem; padding: 0 0.4rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-size: 0.72rem; font-weight: 600; }
 /* The legacy stylesheet sizes and underlines every h3 with !important. */
-.channels__name { display: flex; align-items: center; gap: 0.2rem; margin: 0; padding: 0; border-bottom: 0; font-family: var(--font-display); font-size: 1.1rem !important; overflow-wrap: anywhere; }
-.channels__description { margin: 0.15rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.channels__name { display: flex; align-items: center; gap: 0.2rem; margin: 0; padding: 0; border-bottom: 0; font-family: var(--font-sans); font-size: 1.15rem !important; font-weight: 700; overflow-wrap: anywhere; }
+.channels__description { color: var(--muted); overflow-wrap: anywhere; }
 .channels__settings,
 .channels__back { min-height: 2.75rem; }
 .channels__back { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0 0.5rem 0 0.25rem; border: 0; border-radius: 0.35rem; background: transparent; color: var(--accent); font-weight: 600; flex-basis: 100%; justify-content: flex-start; }
@@ -474,6 +531,8 @@ watch(selected, (channel) => { if (channel?.archivedAt) showArchived.value = tru
 .channels__guests-section { display: grid; gap: 0.5rem; justify-items: start; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 0.4rem; }
 .channels__item:focus-visible,
 .channels__tab:focus-visible,
+.channels__icon:focus-visible,
+.channels__project:focus-visible,
 .channels__back:focus-visible,
 .channels__archived-toggle:focus-visible { outline: 0.18rem solid var(--accent); outline-offset: 0.1rem; }
 html.dark .channels__badge { color: #0b1220; }

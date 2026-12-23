@@ -62,6 +62,8 @@ import {
 } from './modules/tenants/tenants.repository.js';
 import { createMysqlJoinRequestsRepository } from './modules/tenants/join-requests.repository.js';
 import { createMysqlEmailChangeRepository } from './modules/users/email-change.js';
+import { createMysqlPasswordResetRepository } from './modules/auth/password-reset.js';
+import { createMysqlChatUploadsRepository, purgeExpiredChatUploads } from './modules/assistant/chat-uploads.js';
 import { createMysqlGovernanceRepository } from './modules/governance/governance.repository.js';
 import { createMysqlPortfolioRepository } from './modules/portfolio/portfolio.repository.js';
 import { createMysqlResourceFinanceRepository } from './modules/resource-finance/resource-finance.repository.js';
@@ -120,6 +122,11 @@ const reviewPackageStorage = createApplicationObjectStorage(env, {
   localRoot: defaultReviewPackageStoragePath,
   namespace: 'review-packages',
 });
+// Files uploaded to the assistant chat, kept 72 hours (modules/assistant/chat-uploads.js).
+const chatUploadStorage = createApplicationObjectStorage(env, {
+  localRoot: path.resolve(currentDir, '../.data/assistant-uploads'),
+  namespace: 'assistant-uploads',
+});
 if (env.objectStorageProvider === 's3') {
   await fileStorage.verify();
 }
@@ -166,6 +173,8 @@ const usersRepository = createMysqlUsersRepository({ avatarStorage, pool });
 const tenantsRepository = createMysqlTenantsRepository({ pool });
 const joinRequestsRepository = createMysqlJoinRequestsRepository({ pool });
 const emailChangeRepository = createMysqlEmailChangeRepository({ pool });
+const passwordResetRepository = createMysqlPasswordResetRepository({ pool });
+const chatUploadsRepository = createMysqlChatUploadsRepository({ pool });
 const mailRepository = createMysqlMailRepository({ pool });
 const projectRepository = createMysqlProjectsRepository({
   fileScanner,
@@ -257,9 +266,13 @@ const app = createApp({
   avatarStorage,
   joinRequestsRepository,
   emailChangeRepository,
+  passwordResetRepository,
+  chatUploadsRepository,
+  chatUploadStorage,
   backendPublicUrl: env.backendPublicUrl,
   mcpPublicUrl: env.mcpPublicUrl,
   mcpAllowedOrigins: env.mcpAllowedOrigins,
+  mcpNjovuRedirectUris: env.mcpNjovuRedirectUris,
   mcpOAuthRepository: createMysqlMcpOAuthRepository(pool),
   corsAllowedOrigins: env.corsAllowedOrigins,
   connectorRepository,
@@ -421,6 +434,11 @@ if (env.reviewPublicUrl) {
     console.log(`odinpmp review origin listening on http://localhost:${env.reviewPort} for ${env.reviewPublicUrl}`);
   });
 }
+
+// Uploads to the assistant expire after 72 hours: an hourly sweep deletes them and their bytes.
+const purgeChatUploads = () => purgeExpiredChatUploads({ chatUploadStorage, chatUploadsRepository }).catch((error) => console.error('Assistant upload sweep failed.', error?.message));
+setTimeout(purgeChatUploads, 5 * 60 * 1000).unref();
+setInterval(purgeChatUploads, 60 * 60 * 1000).unref();
 
 const shutdown = createGracefulShutdown({ app, pool, server, worker: workerGroup });
 process.once('SIGTERM', () => { reviewServer?.close(); void shutdown('SIGTERM'); });

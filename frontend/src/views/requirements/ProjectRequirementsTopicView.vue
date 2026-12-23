@@ -6,11 +6,13 @@ import RequirementsAvatar from '../../components/requirements/RequirementsAvatar
 import RequirementsComment from '../../components/requirements/RequirementsComment.vue';
 import RequirementsConfirmDialog from '../../components/requirements/RequirementsConfirmDialog.vue';
 import RequirementsDecisionBox from '../../components/requirements/RequirementsDecisionBox.vue';
+import RequirementsMarkdown from '../../components/requirements/RequirementsMarkdown.vue';
 import RequirementsCommentEditor from '../../components/requirements/RequirementsCommentEditor.vue';
 import RequirementsSourceChips from '../../components/requirements/RequirementsSourceChips.vue';
 import RequirementsSummaryPanel from '../../components/requirements/RequirementsSummaryPanel.vue';
 import RequirementsTopicFormDialog from '../../components/requirements/RequirementsTopicFormDialog.vue';
 import { apiClient } from '../../lib/auth/index.js';
+import { vFileActions } from '../../lib/projects/file-actions.js';
 import { canPreviewFile, openFile as showFile, saveBlob } from '../../lib/projects/project-files.js';
 import { focusForNow } from '../../lib/ui/focus-origin.js';
 import { useRequirementsWorkspace } from '../../lib/requirements/requirements-context.js';
@@ -18,7 +20,7 @@ import { describeRequirementsError } from '../../lib/requirements/requirements-e
 import { batchTouchesTopic } from '../../lib/requirements/requirements-live-updates.js';
 import { showDecisionForm } from '../../lib/requirements/requirements-permissions.js';
 import { blockingOutstandingCount, discussionStats, numberComments } from '../../lib/requirements/requirements-sources.js';
-import { describeSummaryRefreshError, describeSummaryRefreshOutcome } from '../../lib/requirements/requirements-summary-status.js';
+import { describeSummaryRefreshError, describeSummaryRefreshOutcome, summaryRefreshArrived } from '../../lib/requirements/requirements-summary-status.js';
 import { formatShortDate } from '../../lib/requirements/requirements-time.js';
 import {
   activeTopicDecision,
@@ -73,6 +75,9 @@ const activeJump = ref('');
 const decisionBox = ref(null);
 const refreshingSummary = ref(false);
 const summaryRefreshResult = ref(null);
+// The summary status from before a refresh that went on in the background, until its run
+// arrives through the live events.
+const backgroundRefreshFrom = ref(null);
 
 const abilities = computed(() => workspace.abilities.value);
 const projectId = computed(() => workspace.projectId.value);
@@ -176,6 +181,7 @@ watch(
     decisionNotice.value = '';
     activeJump.value = '';
     summaryRefreshResult.value = null;
+    backgroundRefreshFrom.value = null;
     await load();
     await applyFocusIntent();
   },
@@ -190,16 +196,26 @@ function token() {
   return workspace.token();
 }
 
-// Runs the Odin summary now. A failed run keeps the previous summary; the response says
-// which happened, and the topic takes the summary and status it returns.
+watch(
+  () => topic.value?.summaryStatus,
+  (status) => {
+    if (backgroundRefreshFrom.value && summaryRefreshArrived(backgroundRefreshFrom.value, status)) backgroundRefreshFrom.value = null;
+  },
+);
+
+// Starts the Odin summary now. A run that settles at once comes back in the response; a
+// longer one goes on in the background (`queued`) and arrives through the live events.
+// A failed run keeps the previous summary.
 async function refreshSummary() {
-  if (refreshingSummary.value || !topic.value) return;
+  if (refreshingSummary.value || backgroundRefreshFrom.value || !topic.value) return;
   const id = topicId.value;
+  const started = topic.value.summaryStatus ?? {};
   refreshingSummary.value = true;
   summaryRefreshResult.value = null;
   try {
     const result = await apiClient.refreshRequirementsTopicSummary(projectId.value, id, token());
     if (id !== topicId.value || !topic.value) return;
+    if (result.outcome === 'queued') backgroundRefreshFrom.value = started;
     topic.value = {
       ...topic.value,
       summary: result.summary === undefined ? topic.value.summary : result.summary,
@@ -519,7 +535,7 @@ function jumpTo(section) {
             <span v-if="settlesLine" class="rq-xs rq-muted">{{ settlesLine }}</span>
           </div>
           <h2 id="rq-topic-title" class="rq-title rq-title--lg" tabindex="-1" data-rq-focus>{{ topic?.prompt ?? 'Loading topic…' }}</h2>
-          <p v-if="topic?.rationale" class="rq-small rq-muted mb-0">{{ topic.rationale }}</p>
+          <RequirementsMarkdown v-if="topic?.rationale" class="rq-muted" :source="topic.rationale" />
           <div v-if="topic" class="rq-row rq-row--wrap rq-small">
             <span class="rq-row rq-row--tight">
               <span class="rq-muted">Owner</span>
@@ -643,10 +659,12 @@ function jumpTo(section) {
                   class="btn btn-link btn-sm p-0 text-start"
                   type="button"
                   :disabled="openingFileId === file.id"
+                  v-file-actions="{ api: apiClient, file, projectId, token: token() }"
                   @click="openFile(file)"
                 >
                   <i class="bi bi-paperclip me-1" aria-hidden="true"></i>{{ file.fileName }}
                 </button>
+                <button v-file-actions="{ api: apiClient, file, projectId, token: token() }" type="button" class="message-file-actions bi bi-three-dots" :aria-label="'Actions for ' + file.fileName"></button>
                 <span class="rq-xs rq-muted">
                   {{ fileSizeLabel(file.fileSize) }}<template v-if="file.createdAt"> · {{ formatShortDate(file.createdAt) }}</template>
                 </span>
@@ -665,7 +683,7 @@ function jumpTo(section) {
               :numbering="numbering"
               :people="people"
               :refresh-result="summaryRefreshResult"
-              :refreshing="refreshingSummary"
+              :refreshing="refreshingSummary || Boolean(backgroundRefreshFrom)"
               :status="topic.summaryStatus ?? null"
               :summary="topic.summary ?? null"
               @ask="askGroup"

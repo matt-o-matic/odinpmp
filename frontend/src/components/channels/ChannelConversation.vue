@@ -1,9 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, shallowRef, useId, watch } from 'vue';
 
-import { useAttachmentTray } from '../../lib/channels/attachment-tray.js';
+import { MAX_MESSAGE_FILES, useAttachmentTray } from '../../lib/channels/attachment-tray.js';
 import { POST_FILES_KEY, dragHasFiles } from '../../lib/channels/attachments.js';
-import { useChannelApi } from '../../lib/channels/channel-api.js';
+import { useChannelApi, useChannelViewer } from '../../lib/channels/channel-api.js';
 import { appendOlder, channelErrorMessage, hasPost, loadUntilPost, threadOdinReplying, upsertPost } from '../../lib/channels/channels.js';
 import { END_THRESHOLD_PX, distanceFromEnd, nextFollow } from '../../lib/channels/follow-end.js';
 import { toggledReactions, withReactions } from '../../lib/channels/reactions.js';
@@ -12,12 +12,14 @@ import { fileToBase64, MAX_FILE_BYTES } from '../../lib/projects/project-files.j
 import { sendLargeUpload } from '../../lib/projects/large-upload.js';
 import RequirementsCommentEditor from '../requirements/RequirementsCommentEditor.vue';
 import RequirementsConfirmDialog from '../requirements/RequirementsConfirmDialog.vue';
+import AttachMenu from './AttachMenu.vue';
 import AttachmentTray from './AttachmentTray.vue';
 import ChannelPost from './ChannelPost.vue';
 import PollComposerDialog from './PollComposerDialog.vue';
 
 // The app's API for members; the guest view provides the guest API (lib/channels/channel-api.js).
 const api = useChannelApi();
+const viewer = useChannelViewer();
 
 // A channel's conversation: messages oldest at the top, newest at the bottom, with earlier ones
 // a page at a time, and the box to write one. Files attached to a message upload into the
@@ -35,10 +37,13 @@ const props = defineProps({
   projectId: { required: true, type: String },
   // Text to start the box with, such as "@Odin add a task: " from the Tasks tab.
   seedDraft: { default: '', type: String },
+  // Files to start the box with, from Post in conversation on the Files tab (AttachMenu's link shape).
+  seedFiles: { default: () => [], type: Array },
   token: { default: '', type: String },
 });
 
-const emit = defineEmits(['open-file', 'read']);
+// seeded: the seedFiles are in the box, so the screen can let go of them.
+const emit = defineEmits(['open-file', 'read', 'seeded']);
 
 const PAGE = 30;
 const uid = useId();
@@ -61,7 +66,6 @@ const editingId = ref('');
 const busyId = ref('');
 const scroller = ref(null);
 const composer = ref(null);
-const fileInput = ref(null);
 const removal = reactive({ busy: false, error: '', post: null });
 // What the server allows for uploads: in parts up to maxUploadBytes, or base64 up to 15 MB.
 const uploads = reactive({ loaded: false, maxBytes: MAX_FILE_BYTES, parts: false });
@@ -74,6 +78,8 @@ const canPost = computed(() => Boolean(props.channel?.canPost));
 const isConversation = computed(() => props.kind === 'conversation');
 // The files in posts preview and download through this conversation (PostAttachments.vue).
 provide(POST_FILES_KEY, {
+  // The channel whose files a reply box offers to link (AttachMenu); null in a direct message.
+  channel: () => (isConversation.value ? null : props.channel),
   libraryLink: () => !isConversation.value,
   liveVersion: () => props.liveVersion,
   projectId: () => props.projectId,
@@ -248,16 +254,29 @@ async function loadUploadLimits() {
   }
 }
 
-function pickFiles(event) {
-  const picked = [...(event.target.files ?? [])];
-  event.target.value = '';
-  addFiles(picked);
-}
-
 function addFiles(picked) {
   actionError.value = '';
   tray.add(picked);
 }
+
+function linkFiles(files) {
+  actionError.value = '';
+  tray.addLinked(files);
+  void nextTick(() => composer.value?.focus());
+}
+
+// Files linked from other channels or the project's files: guests here do not see them,
+// so the box says so before it is sent.
+const outsideLinked = computed(() => attachments.value.filter((entry) => entry.linked?.outside));
+const guestCount = ref(null);
+watch(() => outsideLinked.value.length, async (count) => {
+  if (!count || guestCount.value !== null || viewer?.guest || isConversation.value || !api.listChannelGuests) return;
+  try {
+    guestCount.value = ((await api.passive.listChannelGuests(props.projectId, props.channel.id, props.token)).guests ?? []).length;
+  } catch {
+    guestCount.value = 0;
+  }
+});
 
 function onPaste(event) {
   if (sending.value) return;
@@ -555,6 +574,12 @@ watch(() => props.focusPostId, (postId) => {
   if (postId) void revealPost(postId);
 });
 
+watch(() => props.seedFiles, (files) => {
+  if (!files?.length) return;
+  linkFiles(files);
+  emit('seeded');
+}, { immediate: true });
+
 watch(() => props.seedDraft, (text) => {
   if (!text) return;
   seededDraft = text;
@@ -634,11 +659,21 @@ defineExpose({ focus: () => composer.value?.focus() });
         @submit="send"
       />
       <AttachmentTray :disabled="sending" :entries="attachments" @remove="tray.remove" />
+      <p v-if="guestCount > 0 && outsideLinked.length" class="channel-conversation__guests-note">
+        <i class="bi bi-eye-slash" aria-hidden="true"></i>
+        Guests in #{{ channel.name }} won’t see {{ outsideLinked.map((entry) => entry.linked.fileName).join(', ') }}. It stays in {{ outsideLinked.length === 1 ? 'its' : 'their' }} own {{ outsideLinked.length === 1 ? 'place' : 'places' }}.
+      </p>
       <div class="channel-conversation__bar">
-        <label class="ghost-button ghost-button--compact channel-conversation__attach" :for="`${uid}-files`">
-          <i class="bi bi-paperclip" aria-hidden="true"></i> Attach files
-        </label>
-        <input :id="`${uid}-files`" ref="fileInput" class="visually-hidden" type="file" multiple :disabled="sending" @change="pickFiles" />
+        <AttachMenu
+          :channel="isConversation ? null : channel"
+          :disabled="sending"
+          :limit="MAX_MESSAGE_FILES - attachments.length"
+          :project-id="projectId"
+          :taken="attachments.map((entry) => entry.fileId).filter(Boolean)"
+          :token="token"
+          @link="linkFiles"
+          @upload="addFiles"
+        />
         <button class="ghost-button ghost-button--compact channel-conversation__attach" type="button" :disabled="sending" @click="openPollComposer">
           <i class="bi bi-bar-chart-line" aria-hidden="true"></i> Poll
         </button>
@@ -683,6 +718,7 @@ defineExpose({ focus: () => composer.value?.focus() });
 input:focus-visible + .channel-conversation__attach,
 .channel-conversation__attach:focus-within { outline: 0.18rem solid var(--accent); outline-offset: 0.1rem; }
 .channel-conversation__progress { color: var(--muted); font-size: 0.75rem; }
+.channel-conversation__guests-note { display: flex; align-items: baseline; gap: 0.4rem; margin: 0; color: var(--ink-soft); font-size: 0.8125rem; }
 .channel-conversation__progress:empty { display: none; }
 .channel-conversation__composer--drop { outline: 0.15rem dashed var(--accent); outline-offset: 0.25rem; border-radius: 0.4rem; }
 .channel-conversation__typing { min-height: 1.25rem; margin: -0.25rem 0; color: var(--muted); font-size: 0.8125rem; line-height: 1.25rem; }

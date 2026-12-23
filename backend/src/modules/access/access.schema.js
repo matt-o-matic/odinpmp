@@ -40,3 +40,8 @@ export const accessTimeCreateSchema = z.object({
 export const accessTimeDeleteQuerySchema = z.object({
   expectedVersion: z.coerce.number().int().positive(),
 });
+
+// The access link tokens a browser remembers, newest first, for the sign-in page's list.
+export const accessResumeSchema = z.object({
+  tokens: z.array(z.string().trim().min(16).max(128)).min(1).max(10),
+}).strict();

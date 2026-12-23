@@ -1,5 +1,7 @@
 import { reactive } from 'vue';
 
+import { attachmentPayload } from './assistant-format.js';
+
 // The assistant's state: the chat list, the open chat, and the live turn while the assistant
 // works. A turn streams over the chat's event channel: text deltas, tool activity, the plan, a
 // confirmation request, then the finished chat.
@@ -280,7 +282,7 @@ export function createAssistantStore({ apiClient, authSession, clearTimer = clea
         state.live = emptyLive();
         const result = await apiClient.sendAssistantMessage(chatId, {
           allowWebResearch: state.chat.settings?.allowWebResearch !== false,
-          attachments,
+          attachments: attachments.map(attachmentPayload),
           message: text,
           ...(pageContext ? { pageContext } : {}),
         }, token());

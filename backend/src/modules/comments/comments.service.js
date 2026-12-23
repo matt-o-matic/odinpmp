@@ -3,6 +3,7 @@ import { renderStoredRichTextToHtml } from '../../lib/content/rich-text.js';
 import { HttpError } from '../../lib/errors/http-error.js';
 import { buildOperationLogContext, logBackendError } from '../../lib/logging/backend-logger.js';
 import { placeMentions } from '../../lib/mentions/mention-markup.js';
+import { appLinkMentionables, notifyLinkHolderMentions } from '../access/access-comments.js';
 
 function getPrimaryTenantId(user) {
   return user.memberships?.[0]?.tenantId ?? null;
@@ -53,25 +54,38 @@ function logCommentsRepositoryFailure({ error, operation, projectId, user, extra
 // Comments are stored as HTML, as the editor writes them. Text without HTML (from the assistant or
 // an API client) is read as Markdown, like item descriptions. Each person in `mentions` gets the
 // editor's mention span, which is what emails them, if the mention picker would offer them.
-async function commentHtml({ comment, mentions = [] }, { projectId, repository, tenantId }) {
+async function commentHtml({ comment, mentions = [], targetId, targetType }, { deps, projectId, repository, tenantId }) {
   const html = renderStoredRichTextToHtml(comment);
   if (!mentions.length) return html;
-  const mentionable = await repository.listMentionableUsers({ projectId, query: '', tenantId });
+  const mentionable = await mentionablePeople({ deps, projectId, query: '', repository, targetId, targetType, tenantId });
   const people = [...new Set(mentions)].map((userId) => mentionable.find((person) => person.id === userId));
   if (people.includes(undefined)) throw new HttpError(400, 'Mention only people who can be mentioned in this project.');
   return placeMentions(html, people);
 }
 
-export async function listMentionablesForUser(user, projectId, query, repository) {
+// The workspace's users and, on an epic, story or task, the people with a task access link who
+// can be tagged there (access-comments.js), whose ids are `resource:<id>`. Those come first: they
+// are few, and pickers show only the first matches.
+async function mentionablePeople({ deps, projectId, query, repository, targetId, targetType, tenantId }) {
+  const users = await repository.listMentionableUsers({ projectId, query, tenantId });
+  if (!deps?.accessRepository || !targetId) return users;
+  return [...await appLinkMentionables(deps, { projectId, query, targetId, targetType, tenantId }), ...users];
+}
+
+export async function listMentionablesForUser(user, projectId, query, repository, { deps = null, targetId = '', targetType = '' } = {}) {
   const tenantId = await requireCommentCapability(user, projectId, repository, PROJECT_CAPABILITIES.READ);
   return {
     ok: true,
-    users: await repository.listMentionableUsers({
-      projectId,
-      query,
-      tenantId,
-    }),
+    users: await mentionablePeople({ deps, projectId, query, repository, targetId, targetType, tenantId }),
   };
+}
+
+// Link holders a comment tags are emailed here; the repository emails the workspace's users.
+async function notifyLinkHolders(deps, { comment, projectId, tenantId, user }) {
+  if (!deps?.accessRepository || !comment) return;
+  await notifyLinkHolderMentions(deps, {
+    author: { id: user.id, name: user.name }, commentId: comment.id, html: comment.comment, projectId, targetId: comment.targetId, targetType: comment.targetType, tenantId,
+  });
 }
 
 export async function listCommentsForUser(user, projectId, input, repository) {
@@ -87,19 +101,21 @@ export async function listCommentsForUser(user, projectId, input, repository) {
   };
 }
 
-export async function addCommentForUser(user, projectId, input, repository) {
+export async function addCommentForUser(user, projectId, input, repository, deps = null) {
   const tenantId = await requireCommentCapability(user, projectId, repository, PROJECT_CAPABILITIES.COLLABORATE);
   const { mentions, ...fields } = input;
-  const comment = await commentHtml(input, { projectId, repository, tenantId });
+  const comment = await commentHtml(input, { deps, projectId, repository, tenantId });
   try {
+    const saved = await repository.addComment({
+      ...fields,
+      comment,
+      projectId,
+      tenantId,
+      user,
+    });
+    await notifyLinkHolders(deps, { comment: saved, projectId, tenantId, user });
     return {
-      comment: await repository.addComment({
-        ...fields,
-        comment,
-        projectId,
-        tenantId,
-        user,
-      }),
+      comment: saved,
       ok: true,
     };
   } catch (error) {
@@ -118,9 +134,9 @@ export async function addCommentForUser(user, projectId, input, repository) {
   }
 }
 
-export async function updateCommentForUser(user, projectId, commentId, input, repository) {
+export async function updateCommentForUser(user, projectId, commentId, input, repository, deps = null) {
   const tenantId = await requireCommentCapability(user, projectId, repository, PROJECT_CAPABILITIES.COLLABORATE);
-  const html = await commentHtml(input, { projectId, repository, tenantId });
+  const html = await commentHtml(input, { deps, projectId, repository, tenantId });
   let comment = null;
 
   try {
@@ -147,6 +163,7 @@ export async function updateCommentForUser(user, projectId, commentId, input, re
   if (!comment) {
     throw new HttpError(404, 'Comment not found.');
   }
+  await notifyLinkHolders(deps, { comment, projectId, tenantId, user });
 
   return {
     comment,

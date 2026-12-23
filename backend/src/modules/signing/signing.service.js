@@ -654,10 +654,15 @@ export async function listPortalDocuments(deps, { token }) {
   };
 }
 
-export async function getPortalDocumentContent(deps, { fileId, token }) {
+export async function requirePortalDocument(deps, { fileId, token }) {
   const { projectId, tenantId } = await portalAccess(deps, token);
   const record = await deps.projectRepository.getFileRecord({ fileId, tenantId });
   if (!record || record.projectId !== projectId || record.audience !== 'external' || record.targetType === 'ticket') throw new HttpError(404, 'File not found.');
+  return { record, tenantId };
+}
+
+export async function getPortalDocumentContent(deps, { fileId, token }) {
+  const { record, tenantId } = await requirePortalDocument(deps, { fileId, token });
   if (deps.projectRepository.openFileContent) {
     const opened = await deps.projectRepository.openFileContent({ fileId, tenantId });
     if (!opened) throw new HttpError(404, 'File not found.');

@@ -178,9 +178,17 @@ export function registerTicketTools({ api, dryRun, id, tool }) {
 
   tool('odin_list_mentionable_people', [
     'Find people who can be @mentioned in a comment (everyone in the workspace), with their user id, name and email.',
+    'With targetType and targetId of an epic, story or task, the list also has people without a login who can be tagged there through their task access link (id resource:<id>, no email).',
     'Pass their ids as mentions to odin_add_comment or odin_update_comment; Odin emails each person mentioned.',
-  ].join(' '), z.object({ projectId: id, search: z.string().trim().max(200).optional(), limit: z.number().int().min(1).max(100).default(25) }).strict(), async ({ limit, projectId, search }) => {
-    const { users = [] } = await api.request('GET', `${projectPath(projectId)}/mentionables`, { query: { query: search || undefined } });
-    return { ok: true, people: users.slice(0, limit).map(({ email, id: userId, name }) => ({ id: userId, name, email })), total: users.length };
+  ].join(' '), z.object({
+    limit: z.number().int().min(1).max(100).default(25),
+    projectId: id,
+    search: z.string().trim().max(200).optional(),
+    targetId: z.string().trim().min(1).max(120).optional(),
+    targetType: z.enum(['epic', 'story', 'task']).optional(),
+  }).strict(), async ({ limit, projectId, search, targetId, targetType }) => {
+    const target = targetId && targetType ? { targetId, targetType } : {};
+    const { users = [] } = await api.request('GET', `${projectPath(projectId)}/mentionables`, { query: { query: search || undefined, ...target } });
+    return { ok: true, people: users.slice(0, limit).map(({ detail, email, id: userId, name }) => ({ id: userId, name, email, ...(detail ? { detail } : {}) })), total: users.length };
   }, { purpose: 'Find people to @mention in a comment, and their user ids.' });
 }

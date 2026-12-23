@@ -457,6 +457,22 @@ test('a guest sees only their channels: engagements list, channel, posts, replie
   void general; void internal;
 });
 
+test('a member links a file from another channel into a guest’s channel: the guest sees the post without it, and cannot link it', async (t) => {
+  const { deal, gina, internal, ok, P, scanAll, send, upload } = await withGuests(t);
+  const internalFile = (await upload('member', P(ENG), 'Pricing sheet', { fileName: 'pricing.txt', targetId: internal.id, targetType: 'channel' })).body.file;
+  const dealFile = (await upload('member', P(ENG), 'Agenda', { fileName: 'agenda.txt', targetId: deal.id, targetType: 'channel' })).body.file;
+  await scanAll();
+  const urls = [internalFile, dealFile].map((file) => `https://app.example/app/chat/channels/${ENG}/${file.targetId}?tab=files&file=${file.id}`);
+  urls.push(...[internalFile, dealFile].map((file) => `https://app.example/api/guest/files/${file.id}/preview-url?version=1`));
+  assert.deepEqual((await ok(gina, 'POST', '/api/guest/link-titles', { urls })).titles, [null, 'agenda.txt', null, 'agenda.txt']);
+  const linked = (await ok('member', 'POST', `${P(ENG)}/channels/${deal.id}/posts`, { body: 'Both files', fileIds: [internalFile.id, dealFile.id] }, 201)).post;
+  assert.deepEqual(linked.attachments.map((file) => file.fileName).sort(), ['agenda.txt', 'pricing.txt'], 'members see both');
+  const seen = (await ok(gina, 'GET', `/api/guest/channels/${deal.id}/posts`)).posts.find((post) => post.id === linked.id);
+  assert.deepEqual(seen.attachments.map((file) => file.fileName), ['agenda.txt'], 'the guest sees only the file in her channel');
+  const refused = await send(gina, 'POST', `/api/guest/channels/${deal.id}/posts`, { body: 'Mine too', fileIds: [internalFile.id] });
+  assert.deepEqual([refused.status, refused.body.details.code], [400, 'attachment_not_in_channel']);
+});
+
 test('a guest uploads in parts into their channel, downloads after the scan, previews, versions, comments and marks editing', async (t) => {
   const { absoluteUrl, audit, deal, gina, ok, P, scanAll, send, upload } = await withGuests(t);
   const uploaded = await upload(gina, '/api/guest', 'Network diagram v1', { fileName: 'diagram.txt', targetId: deal.id, targetType: 'channel' });
@@ -474,6 +490,8 @@ test('a guest uploads in parts into their channel, downloads after the scan, pre
   const bytes = await (await fetch(absoluteUrl(link.url))).text();
   assert.equal(bytes, 'Network diagram v1', 'the signed link serves the file');
   assert.ok(audit.some((entry) => entry.action === 'guest.download' && entry.detail.fileId === file.id));
+  await ok(gina, 'GET', `/api/guest/files/${file.id}/download-url?disposition=inline`);
+  assert.equal(audit.at(-1).action, 'guest.file_view');
   const preview = await ok(gina, 'GET', `/api/guest/files/${file.id}/preview-url`);
   assert.equal(preview.kind, 'text');
 

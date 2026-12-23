@@ -430,8 +430,17 @@ test('the project Files view lists channel files with their channel and folder; 
   const post = (await ok('member', 'POST', `${P}/channels/${channelId}/posts`, { body: 'Deck attached', fileIds: [attached.id] }, 201)).post;
   assert.deepEqual(post.attachments.map((file) => file.fileName), ['deck.pptx']);
   assert.equal((await ok('member', 'POST', `${P}/channels/${channelId}/posts`, { fileIds: [attached.id] }, 201)).post.body, '', 'a file alone is a post');
-  assert.equal((await send('member', 'POST', `${P}/channels/${channelId}/posts`, { body: 'Wrong one', fileIds: [elsewhere.id] })).body.details.code, 'attachment_not_in_channel');
-  assert.equal((await ok('member', 'GET', `${P}/channels/${channelId}/posts`)).posts.at(-1).attachments[0].id, attached.id);
+  // A member links a file from another channel; it stays where it is.
+  const linked = (await ok('member', 'POST', `${P}/channels/${channelId}/posts`, { body: 'From Side', fileIds: [elsewhere.id] }, 201)).post;
+  assert.deepEqual(linked.attachments.map((file) => file.fileName), ['side.txt']);
+  assert.equal((await send('member', 'POST', `${P}/channels/${channelId}/posts`, { body: 'Gone', fileIds: ['no-such-file'] })).body.details.code, 'attachment_not_found');
+  assert.equal((await ok('member', 'GET', `${P}/channels/${channelId}/posts`)).posts[0].attachments[0].id, elsewhere.id, 'the newest post carries the linked file');
+  assert.equal((await ok('member', 'GET', `${P}/files?targetId=${side.id}&targetType=channel`)).files[0].id, elsewhere.id, 'a linked file stays in its own channel');
+
+  // A file comment links files too, and lists them.
+  const commented = (await ok('member', 'POST', `${P}/files/${attached.id}/comments`, { body: 'See the side notes', fileIds: [elsewhere.id] }, 201)).comment;
+  assert.deepEqual(commented.attachments.map((file) => file.fileName), ['side.txt']);
+  assert.deepEqual((await ok('member', 'GET', `${P}/files/${attached.id}/comments`)).comments.at(-1).attachments.map((file) => file.id), [elsewhere.id]);
 
   const library = (await ok('member', 'GET', `${P}/files?targetId=${channelId}&targetType=channel`)).files;
   assert.deepEqual(library.map((file) => [file.fileName, file.folderPath]), [['deck.pptx', 'Proposals / Drafts']]);

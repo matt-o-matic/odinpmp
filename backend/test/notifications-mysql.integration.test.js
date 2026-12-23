@@ -75,10 +75,24 @@ test('MySQL: 0102 notifications schema and repository', { skip: !databaseUrl, ti
     });
 
     const at = (minutes) => new Date(Date.UTC(2026, 10, 14, 10, 0) + minutes * MINUTE);
-    const watched = (minutes, postId) => repository.recordNotification({
-      notification: { ...principal, actorId: lena.id, actorType: 'user', channelId: general.id, collapseKey: `channel:${general.id}`, digestAfter: at(minutes + 10), kind: 'channel_post', postId, projectId, summary: { actorName: 'Lena Lead', channelName: 'General', excerpt: postId, projectKind: 'delivery', projectName: 'Northwind rollout' } },
+    const watched = (minutes, postId, channelId = general.id) => repository.recordNotification({
+      notification: { ...principal, actorId: lena.id, actorType: 'user', channelId, collapseKey: `channel:${channelId}`, digestAfter: at(minutes + 10), kind: 'channel_post', postId, projectId, summary: { actorName: 'Lena Lead', channelName: 'General', excerpt: postId, projectKind: 'delivery', projectName: 'Northwind rollout' } },
       now: at(minutes),
     });
+    const captureDigests = (duringFirstSend) => {
+      const sent = [];
+      const flush = (minute, notificationsRepository = repository) => flushDueChatDigests({
+        authRepository: createMysqlAuthRepository({ pool }), env: { mailFromAddress: 'noreply@odin.test', mailFromName: 'Odin' },
+        frontendAppUrl: 'https://app.example/app', mailRepository: createMysqlMailRepository({ pool }),
+        notificationsRepository, now: () => at(typeof minute === 'function' ? minute() : minute), projectRepository,
+        transport: { async sendMail(message) {
+          sent.push(message);
+          if (sent.length === 1) await duringFirstSend?.(minute);
+          return { messageId: 'fixture' };
+        } },
+      });
+      return { flush, sent };
+    };
 
     await t.test('collapsing: one unread row per channel, a new one once read, back into the digest once emailed', async () => {
       const first = await watched(0, 'post-1');
@@ -136,6 +150,184 @@ test('MySQL: 0102 notifications schema and repository', { skip: !databaseUrl, ti
       assert.equal(released.fenced, false);
       const after = await repository.getNotification({ ...principal, id: one.notification.id });
       assert.deepEqual([after.digestState, after.digestError], ['released', 'test release']);
+    });
+
+    await t.test('a recent post in another channel delays the claim, including under the send lock', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const first = await watched(0, 'first');
+      const dueAt = (minute) => ({ ...principal, dueBefore: at(minute - 20), now: at(minute) });
+      const claim = await repository.claimChatDigest({ ...dueAt(31), leaseUntil: at(40) });
+      await watched(31, 'second', randomUUID());
+      const begun = await repository.beginChatDigestSend({ ...dueAt(32), ...claim, leaseUntil: at(40), sendCounts: new Map([[first.notification.id, 1]]) });
+      assert.deepEqual(begun, { ok: false, reason: 'not-due' });
+      assert.deepEqual(await repository.listDueChatDigests(dueAt(32)), []);
+      assert.equal(await repository.claimChatDigest({ ...dueAt(32), leaseUntil: at(40) }), null);
+      assert.equal((await repository.listDueChatDigests(dueAt(52))).length, 1);
+      assert.equal((await repository.listChatDigestItems(dueAt(52))).length, 2);
+    });
+
+    await t.test('a failed batch stays in the next count and a legacy batch never repeats the bell total', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      const { notification } = await watched(0, 'first');
+      await watched(1, 'second');
+      const claim = await repository.claimChatDigest({ ...principal, now: at(31), dueBefore: at(11), leaseUntil: at(40) });
+      await repository.failChatDigestAttempt({ ...principal, ...claim, now: at(32), error: 'SMTP unavailable', itemIds: [notification.id], maxAttempts: 1 });
+      await watched(33, 'after recovery');
+      assert.equal((await flush(64)).sent, 1);
+      assert.equal(sent[0].subject, '3 new posts in #General (Northwind rollout)');
+      await watched(65, 'before upgrade');
+      await pool.execute("UPDATE notifications SET summary_json = JSON_REMOVE(summary_json, '$.digestBaseCount') WHERE id = ?", [notification.id]);
+      await watched(66, 'after upgrade');
+      assert.equal((await flush(96)).sent, 1);
+      assert.equal(sent[1].subject, 'Lena Lead posted in #General (Northwind rollout)');
+      assert.match(sent[1].html, /after upgrade/);
+      await watched(97, 'next');
+      await watched(98, 'last');
+      assert.equal((await flush(128)).sent, 1);
+      assert.equal(sent[2].subject, '2 new posts in #General (Northwind rollout)');
+    });
+
+    const postDuringChecks = (post) => {
+      let reads = 0;
+      return {
+        ...repository,
+        async listChatDigestItems(args) {
+          if (++reads === 2) await post(120, 'during rendering');
+          return repository.listChatDigestItems(args);
+        },
+        async beginChatDigestSend(args) {
+          await post(120, 'before the send lock');
+          return repository.beginChatDigestSend(args);
+        },
+      };
+    };
+
+    await t.test('posts during the final checks cannot push a busy channel beyond the cap', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      await watched(0, 'first');
+      await watched(119, 'last in this email');
+      assert.equal((await flush(120, postDuringChecks(watched))).sent, 1);
+      assert.match(sent[0].html, /last in this email/);
+      assert.doesNotMatch(sent[0].html, /during rendering|before the send lock/);
+      assert.equal((await flush(151)).sent, 1);
+      assert.equal(sent[1].subject, '2 new posts in #General (Northwind rollout)');
+      assert.match(sent[1].html, /before the send lock/);
+    });
+
+    await t.test('a new direct message during the final checks stays for the next email without delaying a capped channel', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      const conversationId = randomUUID();
+      const direct = (minute, excerpt) => repository.recordNotification({
+        notification: { ...principal, actorId: lena.id, actorType: 'user', conversationId, collapseKey: `dm:${conversationId}`,
+          digestAfter: at(minute + 10), kind: 'direct_message', summary: { actorName: 'Lena Lead', excerpt } },
+        now: at(minute),
+      });
+      await watched(0, 'first');
+      await direct(89, 'earlier direct message');
+      await watched(119, 'latest channel post');
+      assert.equal((await flush(120, postDuringChecks(direct))).sent, 1);
+      assert.match(sent[0].html, /latest channel post/);
+      assert.match(sent[0].html, /earlier direct message/);
+      assert.doesNotMatch(sent[0].html, /during rendering|before the send lock/);
+      assert.equal((await flush(149)).due, 0);
+      assert.equal((await flush(151)).sent, 1);
+      assert.equal(sent[1].subject, '2 new direct messages');
+      assert.match(sent[1].html, /before the send lock/);
+    });
+
+    const flushAcrossThreshold = (flush) => {
+      let minute = 120;
+      const advancing = {
+        ...repository,
+        async listChatDigestItems(args) {
+          const items = await repository.listChatDigestItems(args);
+          minute = 120.1;
+          return items;
+        },
+      };
+      return flush(() => minute, advancing);
+    };
+
+    await t.test('another channel joining during rendering does not stop a capped email', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      await watched(0, 'first');
+      await watched(110.05, 'joining during rendering', randomUUID());
+      await watched(119, 'capped channel');
+      assert.equal((await flushAcrossThreshold(flush)).sent, 1);
+      assert.match(sent[0].html, /capped channel/);
+      assert.doesNotMatch(sent[0].html, /joining during rendering/);
+      assert.equal((await flush(141)).sent, 1);
+      assert.match(sent[1].html, /joining during rendering/);
+    });
+
+    await t.test('a mention crossing its unread threshold during rendering waits for the next email', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      const mention = (minute, excerpt) => repository.recordNotification({
+        notification: { ...principal, actorId: lena.id, actorType: 'user', channelId: general.id, kind: 'mention',
+          projectId, digestAfter: at(minute + 10), summary: { actorName: 'Lena Lead', channelName: 'General', excerpt } },
+        now: at(minute),
+      });
+      await watched(0, 'first');
+      await mention(89.5, 'earlier mention');
+      await mention(110.05, 'later mention');
+      await watched(119, 'capped channel');
+      assert.equal((await flushAcrossThreshold(flush)).sent, 1);
+      assert.match(sent[0].html, /capped channel/);
+      assert.match(sent[0].html, /earlier mention/);
+      assert.doesNotMatch(sent[0].html, /later mention/);
+      assert.equal((await flush(139)).due, 0);
+      assert.equal((await flush(141)).sent, 1);
+      assert.match(sent[1].html, /later mention/);
+    });
+
+    await t.test('reading a prepared channel during rendering still stops the email at the cap', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests();
+      await watched(0, 'first');
+      await watched(119, 'read before delivery');
+      const readDuringRender = {
+        ...repository,
+        async listChatDigestItems(args) {
+          const items = await repository.listChatDigestItems(args);
+          await repository.markNotificationsRead({ ...principal, channelId: general.id, now: at(120) });
+          return items;
+        },
+      };
+      assert.equal((await flush(120, readDuringRender)).deferred, 1);
+      assert.equal(sent.length, 0);
+      assert.equal((await flush(151)).due, 0);
+    });
+
+    await t.test('watched channel digests wait for quiet, cap the wait and count only posts in this email', async () => {
+      await pool.execute('DELETE FROM notifications');
+      const { flush, sent } = captureDigests(async (minute) => {
+        await watched(minute, 'during-send');
+        await watched(minute + 0.1, 'still sending');
+      });
+      const first = await watched(0, 'first');
+      for (let minute = 10; minute < 120; minute += 10) {
+        await watched(minute, 'post-' + minute);
+        assert.equal((await flush(minute + 1)).due, 0);
+      }
+      assert.equal((await flush(120)).sent, 1);
+      assert.equal(sent[0].subject, '12 new posts in #General (Northwind rollout)');
+      const pending = await repository.getNotification({ ...principal, id: first.notification.id });
+      assert.equal(pending.digestAfter, at(130).toISOString());
+      await watched(145, 'after-send');
+      assert.equal((await flush(151)).due, 0);
+      assert.equal((await flush(166)).sent, 1);
+      assert.equal(sent[1].subject, '3 new posts in #General (Northwind rollout)');
+      await watched(180, 'reopened');
+      await watched(181, 'last');
+      assert.equal((await flush(212)).sent, 1);
+      assert.equal(sent[2].subject, '2 new posts in #General (Northwind rollout)');
+      const row = await repository.getNotification({ ...principal, id: first.notification.id });
+      assert.deepEqual([row.collapseCount, row.digestState], [17, 'sent']);
     });
 
     await t.test('push subscriptions: one row per endpoint, taken over by whoever subscribes last, expired on 410', async () => {

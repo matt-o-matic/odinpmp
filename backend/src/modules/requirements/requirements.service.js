@@ -44,6 +44,7 @@ import {
   summaryFailureReason,
   withCommentAuthorNames,
 } from './summary/summary-topics.js';
+import { startSummaryRefresh } from './summary/summary-refresh.js';
 import { presentMentionables, prepareMentions, recordMentions, recordTopicReplies, teamTopicPeople } from './mentions/mentions.service.js';
 import { normalizeAssignmentRole } from '../assistant/assignment-roles.js';
 
@@ -772,16 +773,18 @@ async function loadSummaryActorNames(deps, { clarification, projectId, tenantId 
 }
 
 /**
- * Runs the topic's summary now. Members and up only; stakeholder links have no route to
- * this. A failed run is stored and reported (`outcome: 'failed'`) while the previous
- * summary stays current; retries follow with backoff.
+ * Starts the topic's summary now. Members and up only; stakeholder links have no route to
+ * this. The run goes on in the background: a run that settles at once is reported as is,
+ * otherwise `outcome: 'queued'` and the stored run arrives as a summary live event. A
+ * failed run is stored (`outcome: 'failed'`) while the previous summary stays current;
+ * retries follow with backoff.
  */
 export async function refreshTopicSummaryForUser(deps, { projectId, topicId, user }) {
   const tenantId = await requireCapability(deps, { capability: PROJECT_CAPABILITIES.COLLABORATE, projectId, user });
   await loadTopic(deps, { projectId, tenantId, topicId });
   if (!deps.requirementsSummaries?.refreshNow) throw aiNotConfiguredError();
 
-  const result = await deps.requirementsSummaries.refreshNow({ projectId, scopeId: topicId, scopeType: 'topic', tenantId });
+  const result = await startSummaryRefresh(deps.requirementsSummaries, { projectId, scopeId: topicId, scopeType: 'topic', tenantId });
   if (result?.status === 'unavailable') throw aiNotConfiguredError();
 
   const { attempt, clarification, summary } = await loadTopic(deps, { projectId, tenantId, topicId });
@@ -789,7 +792,7 @@ export async function refreshTopicSummaryForUser(deps, { projectId, topicId, use
   const run = result?.summary ?? null;
   return {
     ok: true,
-    outcome: run ? run.status : 'no-input',
+    outcome: run ? run.status : (result?.status === 'queued' ? 'queued' : 'no-input'),
     run: run
       ? { createdAt: run.createdAt, failureReason: summaryFailureReason(run), id: run.id, status: run.status }
       : null,

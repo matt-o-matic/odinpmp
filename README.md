@@ -117,6 +117,7 @@ Useful optional backend env:
 - `RECAPTCHA_SITE_KEY` and `RECAPTCHA_SECRET_KEY` (reCAPTCHA v3 keys for the sign-up forms; a sign-up needs a score of 0.5 or more; without them, local sign-ups skip the CAPTCHA and production refuses sign-ups)
 - `CORS_ALLOWED_ORIGINS` (comma-separated origins allowed besides the `FRONTEND_APP_URL` origin)
 - `MCP_PUBLIC_URL` and `MCP_ALLOWED_ORIGINS` (the hosted MCP endpoint is off until `MCP_PUBLIC_URL` is set; see [docs/mcp.md](docs/mcp.md))
+- `MCP_NJOVU_REDIRECT_URIS`: comma-separated HTTPS callbacks for the built-in Njovu MCP client, each with the path `/api/odin/oauth/callback` (see [docs/mcp.md](docs/mcp.md))
 - `REVIEW_PUBLIC_URL`, `REVIEW_PORT` (default 3002) and `REVIEW_GRANT_SECRET`: the separate origin that serves review package prototypes. When `REVIEW_PUBLIC_URL` is set, the backend also listens on `REVIEW_PORT`; the origin must differ from the app's and the API's.
 - `CONNECTOR_CREDENTIAL_ENCRYPTION_KEY` (required in production, at least 32 characters)
 - `ACCESS_REQUEST_NOTIFY_EMAILS` (comma-separated addresses emailed about each access request from the marketing site)

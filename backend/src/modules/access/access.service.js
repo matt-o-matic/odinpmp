@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 
 import sanitizeHtml from 'sanitize-html';
 
-import { markdownToSafeHtml } from '../../lib/content/email-markdown.js';
 import { HttpError } from '../../lib/errors/http-error.js';
 import { publishProjectChanged } from '../../lib/events/project-live-events.js';
 import { buildOperationLogContext, logBackendError } from '../../lib/logging/backend-logger.js';
@@ -45,7 +44,10 @@ const DEFAULT_TASK_STATUSES = ['Not Started', 'In Progress', 'At Risk', 'Review'
 
 /** The deps every function here takes, built from the app's deps. */
 export function accessServiceDeps(deps) {
+  // Already built: building again would lose the clock.
+  if (deps?.builtForAccess) return deps;
   return {
+    builtForAccess: true,
     accessRepository: deps.accessRepository,
     assistantRepository: deps.assistantRepository,
     authRepository: deps.authRepository ?? null,
@@ -62,7 +64,7 @@ export function accessServiceDeps(deps) {
   };
 }
 
-function nowFor(deps) {
+export function nowFor(deps) {
   return deps.clock?.() ?? new Date();
 }
 
@@ -86,7 +88,7 @@ function noProjectAccess() {
   return new HttpError(404, 'This link does not open that project.', { details: { code: 'no_project_access' } });
 }
 
-function notYourTask() {
+export function notYourTask() {
   return new HttpError(403, 'Only work assigned to you can be changed here.', { details: { code: 'not_your_task' } });
 }
 
@@ -112,7 +114,7 @@ function storyNotAvailable() {
   return new HttpError(403, 'You can\'t add a task to that story.', { details: { code: 'story_not_available' } });
 }
 
-function invalid(message, code) {
+export function invalid(message, code) {
   return new HttpError(400, message, { details: { code } });
 }
 
@@ -234,7 +236,7 @@ async function pursuitProjectOpen(deps, { projectId, tenantId }) {
  * token among them) are 404 `link_not_found`; revoked links and tokens 410 `link_revoked`;
  * expired links 410 `link_expired`. Use is recorded at most once a minute.
  */
-export async function resolveAccessToken(deps, { token }) {
+export async function resolveAccessToken(deps, { token, touch = true }) {
   const found = await deps.accessRepository.findTokenByHash({ tokenHash: hashAccessToken(token) });
   if (!found) throw linkNotFound();
   const { link, token: tokenRecord } = found;
@@ -252,21 +254,21 @@ export async function resolveAccessToken(deps, { token }) {
   if (linkStatus.status === 'expired') throw linkExpired(linkStatus.expiresAt);
 
   const lastUsedMs = tokenRecord.lastUsedAt ? Date.parse(tokenRecord.lastUsedAt) : 0;
-  if (!lastUsedMs || now.valueOf() - lastUsedMs > TOUCH_INTERVAL_MS) {
+  if (touch && (!lastUsedMs || now.valueOf() - lastUsedMs > TOUCH_INTERVAL_MS)) {
     await deps.accessRepository.touchLink({ linkId: link.id, now, tokenId: tokenRecord.id });
   }
   return { ...access, link, linkStatus, now, tenantId: link.tenantId };
 }
 
 // The task grant covering a project: who it is for, how much it shows, and who gave it.
-function taskGrantFor(access, projectId) {
+export function taskGrantFor(access, projectId) {
   const tasks = access.projects.get(projectId)?.tasks;
   if (!tasks) throw noProjectAccess();
   return { assigneeId: resourceAssigneeId(tasks.resource.id), grantedBy: tasks.grant?.grantedBy ?? null, pursuitOnly: Boolean(tasks.pursuitOnly), resource: tasks.resource, scope: tasks.scope };
 }
 
 // The person acting through the link, as revisions, comments and live events record them.
-function linkActor(grant) {
+export function linkActor(grant) {
   return { id: grant.assigneeId, name: grant.resource.name };
 }
 
@@ -284,6 +286,46 @@ export async function getAccessHubForToken(deps, { token }) {
     person: access.person,
     projects: projects.sort((left, right) => left.name.localeCompare(right.name)),
   };
+}
+
+// Link errors that mean a remembered token will never work again.
+const DEAD_LINK_CODES = new Set(['link_expired', 'link_not_found', 'link_revoked']);
+
+/**
+ * The links a browser remembers, for the app's sign-in page to offer.
+ * `tokens` come newest first; each link is listed once, with the newest of
+ * its tokens. Checking is not a use of the link. `forget` lists tokens that will never work
+ * again. Other failures leave a token out without forgetting it.
+ */
+export async function describeRememberedLinks(deps, { tokens }) {
+  const links = [];
+  const forget = [];
+  const seen = new Set();
+  for (const token of tokens) {
+    let access;
+    try {
+      access = await resolveAccessToken(deps, { token, touch: false });
+    } catch (error) {
+      if (DEAD_LINK_CODES.has(error?.details?.code)) forget.push(token);
+      continue;
+    }
+    if (seen.has(access.link.id)) continue;
+    seen.add(access.link.id);
+    const projectNames = [];
+    for (const projectId of access.projects.keys()) {
+      const project = await deps.projectRepository.getProjectDetail({ projectId, tenantId: access.tenantId });
+      if (project?.name) projectNames.push(project.name);
+    }
+    const workspace = await deps.authRepository?.findTenantById?.(access.tenantId);
+    links.push({
+      expiresAt: access.linkStatus.expiresAt,
+      person: access.person.name,
+      projects: projectNames.sort((left, right) => left.localeCompare(right)),
+      token,
+      workspace: workspace?.name ?? '',
+    });
+  }
+  return { forget, links, ok: true };
 }
 
 /**
@@ -363,7 +405,7 @@ async function loadTaskBoard(deps, { grant, projectId, tenantId }) {
  * tasks; with `all`, every story and task as on the app's board, plus epics assigned to them.
  * They may add tasks to any story shown that is not done.
  */
-function visibleWork(fullProject, { assigneeId, doneStates, guestsSeeBoard = false, pursuitOnly = false, scope }) {
+export function visibleWork(fullProject, { assigneeId, doneStates, guestsSeeBoard = false, pursuitOnly = false, scope }) {
   const items = [];
   const stories = [];
   const project = pursuitOnly ? { epics: [] } : withoutPursuitWork(fullProject);
@@ -394,7 +436,7 @@ function visibleWork(fullProject, { assigneeId, doneStates, guestsSeeBoard = fal
   return { items, stories };
 }
 
-function findItem(project, itemId) {
+export function findItem(project, itemId) {
   for (const epic of project.epics ?? []) {
     if (epic.id === itemId) return { epic, item: epic, itemType: 'epic', story: null };
     for (const story of epic.stories ?? []) {
@@ -408,7 +450,7 @@ function findItem(project, itemId) {
 
 // Work assigned to them. Tickets and anyone else's work are refused alike, and so is delivery
 // work on a project the link opens only for its pursuit tasks.
-function ownItem(project, itemId, grant) {
+export function ownItem(project, itemId, grant) {
   const found = findItem(project, itemId);
   if (!found || found.item.assigneeId !== grant.assigneeId) throw notYourTask();
   if (grant.pursuitOnly && !isPursuitItem(found.item)) throw notYourTask();
@@ -416,7 +458,7 @@ function ownItem(project, itemId, grant) {
 }
 
 // A card the grant shows, for reading its comments and time.
-function visibleItem(project, itemId, grant, settings = null) {
+export function visibleItem(project, itemId, grant, settings = null) {
   const found = visibleWork(project, { assigneeId: grant.assigneeId, doneStates: null, guestsSeeBoard: Boolean(settings?.guestsSeeBoard), pursuitOnly: grant.pursuitOnly, scope: grant.scope }).items.find((entry) => entry.item.id === itemId);
   if (!found) throw taskNotFound();
   return found;
@@ -638,7 +680,7 @@ function flattenComments(nodes, list = []) {
   return list;
 }
 
-function presentComment(comment, assigneeId) {
+export function presentComment(comment, assigneeId) {
   return {
     authorName: comment.author?.name ?? '',
     createdAt: comment.createdAt,
@@ -648,7 +690,7 @@ function presentComment(comment, assigneeId) {
   };
 }
 
-async function readProject(deps, { projectId, tenantId }) {
+export async function readProject(deps, { projectId, tenantId }) {
   const [project, settings] = await Promise.all([
     deps.projectRepository.getProjectDetail({ includePursuit: true, projectId, tenantId }),
     deps.projectRepository.getProjectSettings ? deps.projectRepository.getProjectSettings({ projectId, tenantId }) : null,
@@ -667,20 +709,7 @@ export async function listTaskCommentsForToken(deps, { projectId, taskId, token 
   return { comments: comments.map((comment) => presentComment(comment, grant.assigneeId)), ok: true };
 }
 
-/** A comment on work assigned to them, stored as safe HTML the way ticket intake stores replies. */
-export async function createTaskCommentForToken(deps, { input, projectId, taskId, token }) {
-  const access = await resolveAccessToken(deps, { token });
-  const grant = taskGrantFor(access, projectId);
-  const { itemType } = ownItem((await readProject(deps, { projectId, tenantId: access.tenantId })).project, taskId, grant);
-  const html = markdownToSafeHtml(input.text);
-  if (!html) throw invalid('Write something to comment.', 'comment_empty');
-  const actor = linkActor(grant);
-  const comment = await deps.projectRepository.addComment({
-    comment: html, parentId: null, projectId, targetId: taskId, targetType: itemType, tenantId: access.tenantId, user: actor,
-  });
-  publishProjectChanged(deps.liveEventBus, projectId, { actor, itemId: taskId, reason: 'task-access-commented' });
-  return { comment: presentComment(comment, grant.assigneeId), ok: true };
-}
+// Posting a comment, with its tags, is in access-comments.js.
 
 export async function listTaskTimeForToken(deps, { projectId, taskId, token }) {
   const access = await resolveAccessToken(deps, { token });

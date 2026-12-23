@@ -8,6 +8,7 @@ import { focusOrigin } from '../../lib/ui/focus-origin.js';
 // The default slot holds the fields; the footer slot holds Cancel and one submit button.
 
 const props = defineProps({
+  asForm: { default: true, type: Boolean },
   busy: { default: false, type: Boolean },
   // Start on the title instead of the first field. On an iPad, focusing a date field opens
   // Safari's picker over the dialog, and Safari can fill the empty field with the current time.
@@ -69,7 +70,7 @@ function handleCancel(event) {
 
 <template>
   <dialog ref="dialog" class="rq-dialog" :aria-labelledby="titleId" @cancel="handleCancel">
-    <form class="rq-dialog__form" novalidate @submit.prevent="emit('submit')">
+    <component :is="asForm ? 'form' : 'div'" class="rq-dialog__form" novalidate @submit.prevent="emit('submit')">
       <header class="rq-dialog__head">
         <h2 :id="titleId" tabindex="-1">{{ title }}</h2>
         <button class="rq-dialog__close" type="button" aria-label="Close" :disabled="busy" @click="emit('close')">
@@ -80,6 +81,6 @@ function handleCancel(event) {
       <footer class="rq-dialog__foot">
         <slot name="footer" />
       </footer>
-    </form>
+    </component>
   </dialog>
 </template>

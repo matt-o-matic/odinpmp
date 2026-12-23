@@ -21,11 +21,13 @@ export function createRequirementsPublicRateLimiter({
   const linkBuckets = createTokenBucket({ ...link, now });
 
   return {
-    check({ ipAddress = '', linkKey = '', write = false }) {
+    check({ ipAddress = '', linkKey = '', path = '', write = false }) {
+      // An automatic title lookup must not spend the allowance for the comment that follows.
+      const prefix = /^\/link-titles\/?$/i.test(path) ? 'titles:' : '';
       const cost = write ? writeCost : 1;
-      const byIp = ipBuckets.take(`ip:${ipAddress || 'unknown'}`, cost);
+      const byIp = ipBuckets.take(`${prefix}ip:${ipAddress || 'unknown'}`, cost);
       if (!byIp.allowed) return { ...byIp, scope: 'ip' };
-      const byLink = linkBuckets.take(`link:${linkKey}`, cost);
+      const byLink = linkBuckets.take(`${prefix}link:${linkKey}`, cost);
       if (!byLink.allowed) return { ...byLink, scope: 'link' };
       return { allowed: true, retryAfterSeconds: 0, scope: null };
     },

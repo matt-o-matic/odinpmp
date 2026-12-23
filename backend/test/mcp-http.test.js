@@ -118,7 +118,7 @@ test('hosted endpoint discovers OAuth, initializes and calls real Odin routes wi
   const tokens = await env.grant(registration);
   const sdk = await env.connect(tokens);
   assert.equal(sdk.client.getServerVersion().name, 'odin-v2');
-  assert.equal((await sdk.client.listTools({}, { timeout: 5000 })).tools.length, 151);
+  assert.equal((await sdk.client.listTools({}, { timeout: 5000 })).tools.length, 154);
   assert.equal((await sdk.call('odin_list_projects')).data.total, 2);
   const created = await sdk.call('odin_create_project', { input: { name: 'OAuth-created fixture', status: 'Planned' } });
   assert.equal(created.result.isError, undefined);
@@ -218,7 +218,7 @@ test('SDK discovers OpenAI metadata registration and completes login and refresh
   t.after(() => connected.close());
   await connected.connect(transport, { timeout: 5000 });
   const catalog = (await connected.listTools({}, { timeout: 5000 })).tools;
-  assert.equal(catalog.length, 151);
+  assert.equal(catalog.length, 154);
   const read = catalog.find(tool => tool.name === 'odin_list_projects');
   assert.deepEqual(read._meta.securitySchemes, [{ type: 'oauth2', scopes: ['projects.read'] }]);
   const write = catalog.find(tool => tool.name === 'odin_create_project');
@@ -298,7 +298,7 @@ test('SDK OAuth discovery, PKCE completion and automatic refresh work without co
   const connected = new Client({ name: 'oauth-sdk-fixture', version: '1' });
   t.after(() => connected.close());
   await connected.connect(transport, { timeout: 5000 });
-  assert.equal((await connected.listTools({}, { timeout: 5000 })).tools.length, 151);
+  assert.equal((await connected.listTools({}, { timeout: 5000 })).tools.length, 154);
   const previousRefresh = tokens.refresh_token;
   const tokenHash = createHash('sha256').update(tokens.access_token).digest('hex');
   env.repository.state.tokens.get(tokenHash).expiresAt = new Date(0).toISOString();
@@ -326,7 +326,7 @@ test('a grant past its burst is told when to come back, and each request logs it
   assert.deepEqual((await refused.json()).error.code, -32000);
   // Another connection has its own allowance.
   const other = await env.connect(await env.grant(await env.register()));
-  assert.equal((await other.client.listTools({}, { timeout: 5000 })).tools.length, 151);
+  assert.equal((await other.client.listTools({}, { timeout: 5000 })).tools.length, 154);
 
   await new Promise(resolve => setImmediate(resolve));
   const first = logged.filter(entry => entry.grant === logged[0].grant);
@@ -353,4 +353,65 @@ test('tools built once for every request still run each call with its own grant,
   ]);
   assert.equal(written.result.isError, undefined);
   assert.equal(refused.result.isError, true);
+});
+
+test('Njovu connects as a built-in client on any loopback port or a configured HTTPS callback, and admins can revoke it', { timeout: 30000 }, async t => {
+  const httpsCallback = 'https://njovu.example.test/api/odin/oauth/callback';
+  const env = await fixture(t, { mcpNjovuRedirectUris: [httpsCallback] });
+  const discovery = await (await env.request('/.well-known/oauth-authorization-server')).json();
+  assert.equal(discovery.client_id_metadata_document_supported, true);
+  assert.equal('registration_endpoint' in discovery, false);
+  assert.equal((await env.request('/api/mcp/oauth/register', { client_name: 'Njovu', redirect_uris: [httpsCallback] })).status, 404);
+  const verifier = 'n'.repeat(64);
+  const params = redirectUri => ({ client_id: 'njovu', response_type: 'code', redirect_uri: redirectUri, scope: 'projects.read projects.write', state: 'njovu-state', resource: env.resource, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
+  const token = body => env.request('/api/mcp/oauth/token', { client_id: 'njovu', resource: env.resource, ...body });
+  async function connectNjovu(redirectUri) {
+    const consent = await env.request(`/api/mcp/oauth/consent?${new URLSearchParams(params(redirectUri))}`, undefined, env.admin);
+    assert.equal(consent.status, 200);
+    const info = await consent.json();
+    assert.equal(info.name, 'Njovu'); assert.equal(info.redirectUri, redirectUri);
+    const approved = await env.request('/api/mcp/oauth/authorize', { ...params(redirectUri), approved: true }, env.admin);
+    assert.equal(approved.status, 200);
+    const callback = new URL((await approved.json()).redirectTo);
+    assert.equal(`${callback.origin}${callback.pathname}`, redirectUri);
+    assert.equal(callback.searchParams.get('state'), 'njovu-state');
+    const exchange = await token({ grant_type: 'authorization_code', code: callback.searchParams.get('code'), code_verifier: verifier, redirect_uri: redirectUri });
+    assert.equal(exchange.status, 200);
+    return exchange.json();
+  }
+  // Nothing is registered before the first approval.
+  assert.equal(env.repository.state.clients.size, 0);
+  const tokens = await connectNjovu('http://127.0.0.1:43117/api/odin/oauth/callback');
+  assert.equal(tokens.scope, 'projects.read projects.write');
+  assert.equal(env.repository.state.clients.size, 1);
+  const sdk = await env.connect(tokens);
+  assert.equal((await sdk.call('odin_list_projects')).data.total, 2);
+  const refreshed = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token });
+  assert.equal(refreshed.status, 200);
+  const renewed = await refreshed.json();
+  assert.notEqual(renewed.refresh_token, tokens.refresh_token);
+  assert.equal((await (await env.connect(renewed)).call('odin_list_projects')).data.total, 2);
+  // The workspace's Njovu application is created once and reused for every callback.
+  for (const redirectUri of ['http://localhost:5310/api/odin/oauth/callback', 'http://[::1]:61000/api/odin/oauth/callback', httpsCallback]) {
+    const more = await connectNjovu(redirectUri);
+    assert.equal((await (await env.connect(more)).call('odin_list_projects')).data.total, 2);
+  }
+  assert.equal(env.repository.state.clients.size, 1);
+  const { applications } = await env.app.locals.platformRepository.listSnapshot({ tenantId: 'tenant-fixture' });
+  const njovu = applications.filter(application => application.name === 'Njovu');
+  assert.equal(njovu.length, 1);
+  assert.match(njovu[0].clientId, /^odin_mcp_client_auto_/);
+  // Only the Njovu callbacks are accepted, at consent and at approval.
+  for (const redirectUri of ['https://other.example.test/api/odin/oauth/callback', 'https://njovu.example.test/api/odin/oauth/other',
+    'https://njovu.example.test:8443/api/odin/oauth/callback', 'http://njovu.example.test/api/odin/oauth/callback', 'http://192.168.1.20:4000/api/odin/oauth/callback',
+    'http://127.0.0.1:43117/api/odin/oauth/callback?next=1', `${httpsCallback}?next=1`, 'http://127.0.0.1:43117/api/odin/oauth/callback/', 'http://127.0.0.1:43117/callback']) {
+    assert.equal((await env.request(`/api/mcp/oauth/consent?${new URLSearchParams(params(redirectUri))}`, undefined, env.admin)).status, 400, redirectUri);
+    assert.equal((await env.request('/api/mcp/oauth/authorize', { ...params(redirectUri), approved: true }, env.admin)).status, 400, redirectUri);
+  }
+  assert.equal(env.repository.state.clients.size, 1);
+  // Revoking the application from integration administration ends every Njovu grant in the workspace.
+  assert.equal((await env.request(`/api/mcp/clients/${njovu[0].clientId}/revoke`, {}, await env.login('viewer'))).status, 403);
+  assert.equal((await env.request(`/api/mcp/clients/${njovu[0].clientId}/revoke`, {}, env.admin)).status, 200);
+  assert.equal((await env.request('/mcp', {}, renewed.access_token)).status, 401);
+  assert.equal((await token({ grant_type: 'refresh_token', refresh_token: renewed.refresh_token })).status, 400);
 });

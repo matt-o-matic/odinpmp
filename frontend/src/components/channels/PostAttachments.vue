@@ -5,6 +5,8 @@ import { useChannelApi } from '../../lib/channels/channel-api.js';
 import { POST_FILES_KEY, SCAN_RETRY_MS, attachmentIcon, attachmentKind, isStillScanning, previewStillValid } from '../../lib/channels/attachments.js';
 import { onProjectRefresh } from '../../lib/live/live-refresh.js';
 import { fileErrorMessage, fileSizeLabel } from '../../lib/projects/project-files.js';
+import OpenOfficeButton from '../projects/OpenOfficeButton.vue';
+import { officeApp, vFileActions } from '../../lib/projects/file-actions.js';
 import FilePreviewDialog from '../projects/FilePreviewDialog.vue';
 import AttachmentLightbox from './AttachmentLightbox.vue';
 
@@ -19,10 +21,10 @@ const props = defineProps({
 const emit = defineEmits(['open-file']);
 
 const api = useChannelApi();
-// The conversation's project, session and live counter. Without it (a file's comments), files
-// are cards that open the library.
+// A click on a file in a comment still opens the library.
 const context = inject(POST_FILES_KEY, null);
-const inline = Boolean(context);
+const inline = Boolean(context && !context.comment);
+const sourceFor = (file) => context && ({ api, file, projectId: context.projectId(), token: context.token() });
 const libraryLink = computed(() => !context || context.libraryLink());
 const uid = useId();
 
@@ -161,7 +163,7 @@ async function download(file) {
   preview.busy = true;
   errorMessage.value = '';
   try {
-    const result = await api.getFileDownloadUrl(context?.projectId() ?? '', file.id, {}, context?.token() ?? '');
+    const result = await api.getFileDownloadUrl(context?.projectId() ?? '', file.id, { version: file.version }, context?.token() ?? '');
     globalThis.location?.assign(api.resolveTransferUrl(result.url));
   } catch (error) {
     errorMessage.value = fileErrorMessage(error, 'The file could not download.');
@@ -183,6 +185,7 @@ function showInFiles(file) {
       <li v-for="file in visuals" :key="file.id" class="post-files__tile" :class="`post-files__tile--${stateOf(file)}`">
         <button
           :ref="(element) => setTile(file.id, element)"
+          v-file-actions="sourceFor(file)"
           class="post-files__thumb"
           type="button"
           :aria-label="`Open ${file.fileName}`"
@@ -225,7 +228,7 @@ function showInFiles(file) {
 
     <ul v-if="cards.length" class="post-files__cards" aria-label="Attached files">
       <li v-for="file in cards" :key="file.id" class="post-files__card">
-        <button :ref="(element) => setTile(file.id, element)" class="post-files__open" type="button" :aria-label="`Open ${file.fileName}`" @click="open(file)">
+        <button :ref="(element) => setTile(file.id, element)" v-file-actions="sourceFor(file)" class="post-files__open" type="button" :aria-label="`Open ${file.fileName}`" @click="open(file)">
           <i :class="['bi', attachmentIcon(file), 'post-files__icon']" aria-hidden="true"></i>
           <span class="post-files__name">{{ file.fileName }}</span>
           <span class="post-files__size">{{ fileSizeLabel(file.fileSize) }}</span>
@@ -243,8 +246,9 @@ function showInFiles(file) {
             <i class="bi bi-three-dots" aria-hidden="true"></i>
           </button>
           <ul class="dropdown-menu dropdown-menu-end" role="menu" :aria-labelledby="`${uid}-more-${file.id}`">
-            <li v-if="inline" role="none"><button class="dropdown-item post-files__item" type="button" role="menuitem" @click="open(file)"><i class="bi bi-eye" aria-hidden="true"></i> Preview</button></li>
-            <li v-if="inline" role="none"><button class="dropdown-item post-files__item" type="button" role="menuitem" @click="download(file)"><i class="bi bi-download" aria-hidden="true"></i> Download</button></li>
+            <li v-if="context" role="none"><button class="dropdown-item post-files__item" type="button" role="menuitem" @click="openPreview(file)"><i class="bi bi-eye" aria-hidden="true"></i> Preview</button></li>
+            <li v-if="context && officeApp(file)" role="none"><OpenOfficeButton class="dropdown-item post-files__item" role="menuitem" :source="sourceFor(file)" /></li>
+            <li v-if="context" role="none"><button class="dropdown-item post-files__item" type="button" role="menuitem" @click="download(file)"><i class="bi bi-download" aria-hidden="true"></i> Download</button></li>
             <li v-if="libraryLink" role="none"><button class="dropdown-item post-files__item" type="button" role="menuitem" @click="showInFiles(file)"><i class="bi bi-folder2-open" aria-hidden="true"></i> Show in files</button></li>
           </ul>
         </div>
@@ -266,6 +270,7 @@ function showInFiles(file) {
     <FilePreviewDialog
       v-if="preview.mounted"
       :busy="preview.busy"
+      :download-error="errorMessage"
       :file="preview.file"
       :open="preview.open"
       :project-id="context?.projectId() ?? ''"

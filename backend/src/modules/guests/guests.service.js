@@ -193,7 +193,7 @@ function guestTaskActor(ctx) {
  * they see. 404 for any other. Only channel files take comments, versions and the editing marker
  * (requireGuestFile).
  */
-async function requireGuestReadableFile(deps, guest, fileId, options = {}) {
+export async function requireGuestReadableFile(deps, guest, fileId, options = {}) {
   const record = await deps.projectRepository.getFileRecord({ fileId, tenantId: guest.tenantId });
   if (record?.targetType !== 'task') return requireGuestFile(deps, guest, fileId, options);
   const { ctx } = await requireGuestTask(deps, guest, record.targetId, { projectId: record.projectId }).catch((error) => {
@@ -691,24 +691,38 @@ export async function inviteChannelGuestForUser(deps, user, projectId, channelId
   if (member?.memberships?.some((membership) => membership.tenantId === ctx.tenantId)) {
     throw new HttpError(409, 'This person is a member of the workspace. Add them to the project instead.', { details: { code: 'guest_is_member' } });
   }
-  const stakeholders = (await deps.assistantRepository.listProjectStakeholders({ projectId, tenantId: ctx.tenantId })) ?? [];
+  const { added, invitationQueued, organization, stakeholder } = await admitChannelGuest(deps, {
+    channel, email, ipAddress, name: input.name, organization: input.organization, tenantId: ctx.tenantId, user,
+  });
+  return { added, guest: { email, name: stakeholder.name, organization: stakeholder.roleTitle ?? organization, stakeholderId: stakeholder.id }, invitationQueued, ok: true };
+}
+
+/**
+ * Adds someone to a channel as a guest, for an invite or a tag (channel-link-holders.js): reuses
+ * or makes their stakeholder record on the project and their access link for the workspace, adds
+ * them to the channel and queues the invitation. Someone already in the channel changes nothing
+ * and is sent nothing. The caller has checked who may do this and that the email is no member's.
+ */
+export async function admitChannelGuest(deps, { channel, email, ipAddress = '', name: rawName = '', organization: rawOrganization = '', tenantId, user, via = 'invite' }) {
+  const { id: channelId, projectId } = channel;
+  const stakeholders = (await deps.assistantRepository.listProjectStakeholders({ projectId, tenantId })) ?? [];
   let stakeholder = stakeholders.find((entry) => normalizeAccessEmail(entry.email) === email) ?? null;
-  const name = String(input.name ?? '').trim();
-  const organization = String(input.organization ?? '').trim();
+  const name = String(rawName ?? '').trim();
+  const organization = String(rawOrganization ?? '').trim();
   if (!stakeholder) {
     if (!name) throw new HttpError(400, 'Enter the guest’s name.', { details: { code: 'guest_name_required' } });
     // Their organization goes in the stakeholder's role or title, which the team already sees.
-    stakeholder = await deps.assistantRepository.createProjectStakeholder({ projectId, tenantId: ctx.tenantId, value: { email, name, roleTitle: organization } });
+    stakeholder = await deps.assistantRepository.createProjectStakeholder({ projectId, tenantId, value: { email, name, roleTitle: organization } });
   }
   const at = nowOf(deps);
-  const link = await deps.accessRepository.ensureLink({ createdBy: user.id, email, now: at, tenantId: ctx.tenantId });
+  const link = await deps.accessRepository.ensureLink({ createdBy: user.id, email, now: at, tenantId });
   const { added } = await deps.projectRepository.addChannelGuest({ channel, invitedBy: user.id, stakeholder: { email, id: stakeholder.id, name: stakeholder.name } });
   let invitationQueued = false;
   if (added) {
     try {
-      const project = await deps.projectRepository.getProjectHeader?.({ projectId, tenantId: ctx.tenantId });
-      const workspaceName = (await deps.authRepository?.findTenantById?.(ctx.tenantId))?.name ?? 'Odin';
-      const channelUrl = `${guestChannelUrl(deps, { channelId })}?workspace=${encodeURIComponent(ctx.tenantId)}`;
+      const project = await deps.projectRepository.getProjectHeader?.({ projectId, tenantId });
+      const workspaceName = (await deps.authRepository?.findTenantById?.(tenantId))?.name ?? 'Odin';
+      const channelUrl = `${guestChannelUrl(deps, { channelId })}?workspace=${encodeURIComponent(tenantId)}`;
       invitationQueued = Boolean(await queueSigningEmail({
         mailRepository: deps.mailRepository,
         recipientEmail: email,
@@ -717,12 +731,12 @@ export async function inviteChannelGuestForUser(deps, user, projectId, channelId
         vars: { channelName: `#${channel.name}`, channelUrl, projectName: project?.name ?? 'a project', recipientName: stakeholder.name || 'there', senderName: user.name || 'Someone', workspaceName },
       }));
     } catch (error) {
-      logBackendError({ context: buildOperationLogContext('guests.invite', { projectId, tenantId: ctx.tenantId, userId: user.id }), error, level: 'warn', message: 'A guest invitation could not be queued; the guest was added.' });
+      logBackendError({ context: buildOperationLogContext('guests.invite', { projectId, tenantId, userId: user.id }), error, level: 'warn', message: 'A guest invitation could not be queued; the guest was added.' });
     }
-    await auditGuest(deps, { action: 'guest.invite', detail: { accessLinkId: link.id, channelId, stakeholderId: stakeholder.id }, ipAddress, projectId, tenantId: ctx.tenantId, userId: user.id });
+    await auditGuest(deps, { action: 'guest.invite', detail: { accessLinkId: link.id, channelId, stakeholderId: stakeholder.id, ...(via === 'invite' ? {} : { via }) }, ipAddress, projectId, tenantId, userId: user.id });
     publishGuestChanged(deps.liveEventBus, link.id);
   }
-  return { added, guest: { email, name: stakeholder.name, organization: stakeholder.roleTitle ?? organization, stakeholderId: stakeholder.id }, invitationQueued, ok: true };
+  return { added, invitationQueued, link, organization, stakeholder };
 }
 
 /** Removes a guest from a channel. Their next request there is refused; with no channel left in the workspace, their sessions end. */

@@ -13,7 +13,7 @@ defineProps({
 </script>
 
 <template>
-  <header class="chat-pane-head" :class="{ 'chat-pane-head--quiet': hideTitle }">
+  <header class="chat-pane-head" :class="{ 'chat-pane-head--quiet': hideTitle, 'chat-pane-head--bare': hideTitle && !context && !$slots.default && !$slots.actions }">
     <RouterLink class="chat-pane-head__back" :to="backTo">
       <i class="bi bi-chevron-left" aria-hidden="true"></i> Back
     </RouterLink>
@@ -39,10 +39,13 @@ defineProps({
 .chat-pane-head__title { margin: 0; padding: 0; border-bottom: 0; font-family: var(--font-display); font-size: 1.2rem !important; overflow-wrap: anywhere; }
 .chat-pane-head__actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .chat-pane-head--quiet { padding-bottom: 0; }
+/* Only the phone's Back link to show: nothing on a wider screen. */
+.chat-pane-head--bare { display: none; }
 .chat-pane-head__back:focus-visible,
 .chat-pane-head__context a:focus-visible { outline: 0.18rem solid var(--accent); outline-offset: 0.1rem; }
 
 @media (max-width: 767.98px) {
+  .chat-pane-head--bare { display: flex; }
   .chat-pane-head__back { display: inline-flex; flex-basis: 100%; }
 }
 </style>

@@ -140,7 +140,7 @@ test.describe('project files', () => {
     const panel = await openVault(page);
 
     const row = rowFor(panel, 'SOW.pdf');
-    await row.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await expect(row.getByText('Countersigned')).toBeVisible();
     await expect(row.locator('.project-files__version-row')).toHaveCount(2);
 
@@ -173,7 +173,7 @@ test.describe('project files', () => {
     await page.route(/\/versions\/\d+\/restore$/, (route) => route.fulfill({ json: { error: 'A record-scoped legal hold blocks this change.', ok: false }, status: 423 }));
     const panel = await openVault(page);
     const row = rowFor(panel, 'SOW.pdf');
-    await row.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await row.getByRole('button', { name: 'Restore' }).click();
     await expect(panel.getByRole('alert')).toContainText('legal hold');
   });
@@ -217,7 +217,7 @@ test.describe('project files', () => {
     expect(results.violations).toEqual([]);
     await testInfo.attach('story-files', { body: await panel.screenshot(), contentType: 'image/png' });
 
-    await linked.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await linked.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await expect(linked.getByRole('button', { name: 'Delete file' })).toHaveCount(0);
     await linked.getByRole('button', { name: 'Unlink from this item' }).click();
     const confirm = page.locator('dialog.rq-dialog[open]');
@@ -234,7 +234,7 @@ test.describe('project files', () => {
     await authenticateSyntheticUser(page);
     const panel = await openVault(page);
     const row = rowFor(panel, 'SOW.pdf');
-    await row.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await row.getByRole('button', { name: 'Link to work item' }).click();
 
     const dialog = page.locator('dialog.rq-dialog[open]');
@@ -263,7 +263,7 @@ test.describe('project files', () => {
     await expect(panel.getByRole('button', { name: 'Upload file' })).toHaveCount(0);
     const row = rowFor(panel, 'SOW.pdf');
     await expect(row.getByRole('button', { name: 'Download' })).toBeVisible();
-    await row.getByRole('button', { name: 'Show versions and links for SOW.pdf' }).click();
+    await row.getByRole('button', { name: 'Show versions, comments and more for SOW.pdf' }).click();
     await expect(row.getByRole('button', { name: 'Download version 1' })).toBeVisible();
     await expect(row.getByRole('button', { name: /Restore|New version|Delete file/ })).toHaveCount(0);
   });

@@ -190,6 +190,8 @@ export async function installSyntheticApi(page, { admin = false, agentGoals: ext
     const path = url.pathname;
     const method = request.method();
 
+    // The connection watch asks this when a stream drops (src/lib/app/app-status.js).
+    if (method === 'GET' && path === '/api/health') return json(route, { ok: true, service: 'odinpmp-backend', startedAt: '2026-11-14T09:00:00.000Z' });
     if (method === 'GET' && path === '/api/auth/sso/discover') return json(route, ssoMode === 'none' ? { configured: false, mode: 'none' } : { configured: true, enforced: true, mode: ssoMode, tenantId: '11111111-1111-4111-8111-111111111111' });
 
     if (method === 'POST' && path === '/api/auth/break-glass/start') {

@@ -5,6 +5,9 @@ import { Router } from 'express';
 import { createAuthMiddleware } from '../../lib/http/auth-middleware.js';
 import { getRequestIp, getRequestUserAgent } from '../../lib/http/request-meta.js';
 import { fileContentDisposition } from '../vault/vault.service.js';
+import { largeFileDeps } from '../vault/vault.routes.js';
+import { getDownloadUrl } from '../vault/large-files.service.js';
+import { getPreviewUrl } from '../vault/file-preview.service.js';
 import {
   signingListQuerySchema,
   signingPositionSchema,
@@ -27,6 +30,7 @@ import {
   listPortalDocuments,
   listSigningRequestsForUser,
   remindSignersForUser,
+  requirePortalDocument,
   removeSignerForUser,
   sendSigningCode,
   signRequest,
@@ -101,6 +105,15 @@ export function createPortalSigningRouter(deps) {
 
   router.get('/documents', handle((request) => listPortalDocuments(svc, { token: token(request) })));
   router.get('/documents/:fileId/content', sendBytes((request) => getPortalDocumentContent(svc, { fileId: request.params.fileId, token: token(request) })));
+  // A desktop app can read this one file without receiving the stakeholder's portal link.
+  // Only the current shared version is visible, regardless of the request's query string.
+  const documentLink = (sign) => handle(async (request) => {
+    const fileId = request.params.fileId;
+    const { record, tenantId } = await requirePortalDocument(svc, { fileId, token: token(request) });
+    return sign(largeFileDeps(deps), { fileId, tenantId }, { office: request.query.disposition === 'office', version: record.version });
+  });
+  router.get('/documents/:fileId/download-url', documentLink(getDownloadUrl));
+  router.get('/documents/:fileId/preview-url', documentLink(getPreviewUrl));
   router.get('/signing/:requestId', handle((request) => getPortalSigningRequest(svc, { requestId: request.params.requestId, token: token(request) })));
   router.get('/signing/:requestId/certificate', sendBytes((request) => getPortalCertificate(svc, { requestId: request.params.requestId, token: token(request) })));
   router.get('/signing/:requestId/documents/:position/content', sendBytes((request) => getPortalRequestDocument(svc, {

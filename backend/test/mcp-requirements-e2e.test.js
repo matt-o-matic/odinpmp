@@ -257,7 +257,7 @@ test('an OAuth MCP client reads requirements context and feedback, uploads a pac
 
   await t.test('discovery lists the four requirements tools with their OAuth scopes and nothing that closes rounds or approves', async () => {
     const { tools } = await agent.client.listTools({}, { timeout: 10_000 });
-    assert.equal(tools.length, 151);
+    assert.equal(tools.length, 154);
     const scopes = Object.fromEntries(tools.filter((tool) => /requirements_context|round_feedback|package/.test(tool.name)).map((tool) => [tool.name, tool._meta.securitySchemes[0].scopes]));
     assert.deepEqual(scopes, {
       odin_create_package_upload: ['projects.read', 'projects.write'],

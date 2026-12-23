@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 
 import RichContentEditor from '../rich-content/RichContentEditor.vue';
+import MessageContent from '../rich-content/MessageContent.vue';
 import { hydrateRichHtml } from '../../lib/rich-content/html.js';
 
 defineOptions({
@@ -141,7 +142,7 @@ const replyModel = computed({
         <button class="ghost-button ghost-button--compact" type="button" @click="$emit('cancel-edit')">Cancel</button>
       </div>
     </div>
-    <div v-else class="comment-thread__body rich-copy" v-html="renderedComment"></div>
+    <MessageContent v-else class="comment-thread__body rich-copy" :html="renderedComment" />
 
     <div v-if="isReplying" class="comment-thread__reply stack">
       <RichContentEditor

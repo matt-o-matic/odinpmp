@@ -312,7 +312,7 @@ export function createVaultRouter(deps) {
   router.delete('/api/projects/:projectId/uploads/:uploadId', requireAuth, send(200, (request) => cancelUploadForUser(large, request.auth.user, request.params.projectId, request.params.uploadId)));
   router.get('/api/projects/:projectId/files/:fileId/download-url', requireAuth, send(200, (request) => {
     const query = fileDownloadUrlQuerySchema.parse(request.query);
-    return getDownloadUrlForUser(large, request.auth.user, request.params.projectId, request.params.fileId, { inline: query.disposition === 'inline', version: query.version ?? null }, { agentView: agentViewOf(request) });
+    return getDownloadUrlForUser(large, request.auth.user, request.params.projectId, request.params.fileId, { inline: query.disposition === 'inline', office: query.disposition === 'office', version: query.version ?? null }, { agentView: agentViewOf(request) });
   }));
   // What the files panel's viewer shows (file-preview.service.js), with the rights of a download.
   router.get('/api/projects/:projectId/files/:fileId/preview-url', requireAuth, send(200, (request) => {
