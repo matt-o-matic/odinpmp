@@ -1,0 +1,19 @@
+[Unit]
+Description=OdinPMP API and background workers
+Wants=network-online.target clamav-daemon.service
+After=network-online.target clamav-daemon.service
+
+[Service]
+User=odin
+Group=odin
+WorkingDirectory=/srv/odin/current/backend
+Environment=DOTENV_CONFIG_PATH=/etc/odin/backend.env
+Environment=NODE_EXTRA_CA_CERTS=/etc/odin/mysql-ca.pem
+ExecStart=/usr/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

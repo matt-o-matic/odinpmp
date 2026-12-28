@@ -1,0 +1,8 @@
+PATH=/usr/local/bin:/usr/bin:/bin
+DOTENV_CONFIG_PATH=/etc/odin/backend.env
+NODE_EXTRA_CA_CERTS=/etc/odin/mysql-ca.pem
+MAILTO=""
+
+* * * * * odin cd /srv/odin/current/backend && npm run job:mail-queue >> /var/log/odin/mail.log 2>&1
+*/15 * * * * odin cd /srv/odin/current/backend && npm run job:requirements-reminders >> /var/log/odin/reminders.log 2>&1
+0 * * * * odin cd /srv/odin/current/backend && npm run job:clean-sessions >> /var/log/odin/sessions.log 2>&1

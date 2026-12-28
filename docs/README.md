@@ -2,6 +2,7 @@
 
 Reference documentation for OdinPMP. Setup, scripts and environment variables are in the root [README](../README.md).
 
+- [Set up Odin on Azure](cloud/azure.md) or [AWS](cloud/aws.md) and [check the installation](feature-map.md).
 - [Architecture](architecture.md): what runs, how the backend and frontend are built, and how data, events, files, AI and mail move.
 - [CONTEXT.md](../CONTEXT.md): the glossary of Odin's terms.
 - [Odin MCP server](mcp.md): setup, authentication and the tool catalog.

@@ -2,6 +2,8 @@
 
 OdinPMP is a multi-project workspace for the product app, API, and marketing site.
 
+Set up a Linux server on [Azure](docs/cloud/azure.md) or [AWS](docs/cloud/aws.md). Both guides include MySQL, file storage, mail and the first workspace.
+
 ## What Odin does
 
 Odin brings project planning, requirements, delivery and bug fixing into one system. The client portal and MCP server are part of Odin; Bug Reporter and FaultLine run as separate services connected to Odin's projects, sign-in and mail.

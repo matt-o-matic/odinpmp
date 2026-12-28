@@ -1,0 +1,20 @@
+odin.example.com {
+	@backend path /api /api/* /images/* /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
+	handle @backend {
+		reverse_proxy 127.0.0.1:3001
+	}
+
+	@app path /app /app/*
+	handle @app {
+		root * /srv/odin/current/frontend/dist
+		uri strip_prefix /app
+		header Content-Security-Policy "frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/"
+		try_files {path} /index.html
+		file_server
+	}
+
+	handle {
+		root * /srv/odin/current/marketing/dist
+		file_server
+	}
+}
